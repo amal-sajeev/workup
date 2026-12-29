@@ -2,7 +2,6 @@ package com.workup.app.ui.kinetic
 
 import android.content.Context
 import android.content.Intent
-import androidx.core.net.toUri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -11,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,18 +32,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,22 +55,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import com.workup.app.domain.ExerciseDifficulty
 import com.workup.app.ui.WorkupTab
 import com.workup.app.ui.theme.LocalAnimationsEnabled
 import com.workup.app.ui.theme.LocalKineticPalette
 import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
 
 /**
- * Skewed parallelogram shape for 2000s kinetic pills, chips, and dock items.
+ * Skewed 2000s parallelogram shape used for pills, chips, and dock plates.
  */
 class SkewParallelogramShape(private val slantDp: Dp = 8.dp) : Shape {
   override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-    val slant = with(density) { slantDp.toPx() }.coerceAtMost(size.width * 0.25f)
+    val slantPx = with(density) { slantDp.toPx() }.coerceAtMost(size.width * 0.28f)
     val path = Path().apply {
-      moveTo(slant, 0f)
+      moveTo(slantPx, 0f)
       lineTo(size.width, 0f)
-      lineTo(size.width - slant, size.height)
+      lineTo(size.width - slantPx, size.height)
       lineTo(0f, size.height)
       close()
     }
@@ -73,11 +80,16 @@ class SkewParallelogramShape(private val slantDp: Dp = 8.dp) : Shape {
   }
 }
 
-enum class KineticButtonStyle { DEFAULT, PRIMARY, MINT, SUBTLE }
+enum class KineticButtonStyle {
+  DEFAULT,
+  PRIMARY,
+  MINT,
+  SUBTLE,
+}
 
 /**
- * Tactile 2000s physical button with verified high-contrast colors across every theme,
- * minimum 44dp touch height, and hard offset shadow compression on press.
+ * Physical 2000s tactile button with 48dp accessible touch target, deferred GPU press recoil,
+ * hard offset shadow, and crisp readable label across all 3 themes.
  */
 @Composable
 fun KineticButton(
@@ -86,17 +98,17 @@ fun KineticButton(
   modifier: Modifier = Modifier,
   style: KineticButtonStyle = KineticButtonStyle.DEFAULT,
   enabled: Boolean = true,
+  contentDescription: String? = null,
   leadingContent: (@Composable () -> Unit)? = null,
 ) {
   val palette = LocalKineticPalette.current
   val animationsEnabled = LocalAnimationsEnabled.current
-  val density = LocalDensity.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
 
-  val press by animateFloatAsState(
+  val pressState = animateFloatAsState(
     targetValue = if (isPressed && enabled) 1f else 0f,
-    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.6f, stiffness = 700f) else tween(0),
+    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.62f, stiffness = 700f) else tween(0),
     label = "btnPress",
   )
 
@@ -117,18 +129,27 @@ fun KineticButton(
     else -> palette.border
   }
   val shadowDp = 3.dp
-  val shadowPx = with(density) { shadowDp.toPx() }
-  val shift = shadowPx * 0.72f * press
 
   Box(
     modifier = modifier
+      .then(
+        if (contentDescription != null) {
+          Modifier.semantics { this.contentDescription = contentDescription }
+        } else {
+          Modifier
+        },
+      )
       .graphicsLayer {
+        val press = if (animationsEnabled) pressState.value else 0f
+        val shift = shadowDp.toPx() * 0.72f * press
         translationX = shift
         translationY = shift
         alpha = if (enabled) 1f else 0.48f
       }
       .padding(end = shadowDp, bottom = shadowDp)
       .drawBehind {
+        val shadowPx = shadowDp.toPx()
+        val press = if (animationsEnabled) pressState.value else 0f
         val curr = (shadowPx * (1f - 0.72f * press)).coerceAtLeast(0.5f)
         drawRect(
           color = palette.shadow,
@@ -145,7 +166,7 @@ fun KineticButton(
         role = Role.Button,
         onClick = onClick,
       )
-      .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .padding(horizontal = 14.dp, vertical = 10.dp),
     contentAlignment = Alignment.Center,
   ) {
@@ -156,9 +177,7 @@ fun KineticButton(
       if (leadingContent != null) leadingContent()
       Text(
         text = text,
-        fontFamily = WorkupFonts.Anton,
-        fontSize = 13.5.sp,
-        letterSpacing = 0.9.sp,
+        style = WorkupType.Button,
         color = fg,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -168,7 +187,7 @@ fun KineticButton(
 }
 
 /**
- * Hero angled physical Start slab with verified high-contrast label & sublabel across all themes.
+ * Hero angled physical Start slab with verified high-contrast label & readable 12sp sublabel.
  */
 @Composable
 fun PowerStartButton(
@@ -179,27 +198,26 @@ fun PowerStartButton(
 ) {
   val palette = LocalKineticPalette.current
   val animationsEnabled = LocalAnimationsEnabled.current
-  val density = LocalDensity.current
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
 
-  val press by animateFloatAsState(
+  val pressState = animateFloatAsState(
     targetValue = if (isPressed) 1f else 0f,
-    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.58f, stiffness = 620f) else tween(0),
+    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.60f, stiffness = 660f) else tween(0),
     label = "powerPress",
   )
 
   val slant = remember { SkewParallelogramShape(14.dp) }
-  val shadowPx = with(density) { 5.dp.toPx() }
-  val shift = shadowPx * 0.7f * press
 
   Box(
     modifier = modifier
       .graphicsLayer {
+        val press = if (animationsEnabled) pressState.value else 0f
+        val shift = 5.dp.toPx() * 0.7f * press
         translationX = shift
         translationY = shift
         if (animationsEnabled) {
-          val s = 1f - 0.025f * press
+          val s = 1f - 0.022f * press
           scaleX = s
           scaleY = s
         }
@@ -212,7 +230,8 @@ fun PowerStartButton(
       )
       .drawBehind {
         val slantPx = 14.dp.toPx().coerceAtMost(size.width * 0.2f)
-        val curr = (shadowPx * (1f - 0.7f * press)).coerceAtLeast(1f)
+        val press = if (animationsEnabled) pressState.value else 0f
+        val curr = (5.dp.toPx() * (1f - 0.7f * press)).coerceAtLeast(1f)
         val shadowPath = Path().apply {
           moveTo(slantPx + curr, curr)
           lineTo(size.width + curr, curr)
@@ -224,7 +243,7 @@ fun PowerStartButton(
       }
       .clip(slant)
       .background(palette.powerBg)
-      .drawBehind {
+      .drawWithCache {
         val slantPx = 14.dp.toPx().coerceAtMost(size.width * 0.2f)
         val inset = 4.dp.toPx()
         val innerPath = Path().apply {
@@ -234,35 +253,46 @@ fun PowerStartButton(
           lineTo(inset, size.height - inset)
           close()
         }
-        drawPath(innerPath, color = palette.powerRing, style = Stroke(width = 1.6.dp.toPx()))
+        val ringStroke = Stroke(width = 1.6.dp.toPx())
+        onDrawBehind {
+          drawPath(innerPath, color = palette.powerRing, style = ringStroke)
+        }
       }
-      .defaultMinSize(minHeight = 64.dp)
-      .padding(horizontal = 24.dp, vertical = 14.dp),
+      .defaultMinSize(minHeight = 68.dp)
+      .padding(horizontal = 16.dp, vertical = 14.dp),
     contentAlignment = Alignment.Center,
   ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
       Text(
         text = label,
         fontFamily = WorkupFonts.Anton,
         fontStyle = FontStyle.Italic,
-        fontSize = 22.sp,
-        letterSpacing = 1.6.sp,
+        fontSize = 21.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 1.2.sp,
         color = palette.powerFg,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
       )
       Text(
         text = subLabel,
-        fontFamily = WorkupFonts.JetBrainsMono,
-        fontWeight = FontWeight.Bold,
-        fontSize = 10.5.sp,
-        letterSpacing = 1.1.sp,
+        style = WorkupType.DataLabel,
+        letterSpacing = 0.8.sp,
         color = palette.powerSubFg,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
       )
     }
   }
 }
 
 /**
- * Skewed selectable chip with matched parallelogram shadow and high-contrast selected state.
+ * Skewed selectable chip with matched parallelogram shadow, 44dp+ hit height, and 13.5sp label.
  */
 @Composable
 fun KineticChip(
@@ -298,18 +328,104 @@ fun KineticChip(
       .background(bg)
       .border(1.6.dp, border, slant)
       .clickable(role = Role.Button, onClick = onClick)
-      .defaultMinSize(minHeight = 38.dp)
-      .padding(horizontal = 13.dp, vertical = 8.dp),
+      .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+      .padding(horizontal = 14.dp, vertical = 9.dp),
     contentAlignment = Alignment.Center,
   ) {
     Text(
       text = label,
-      fontFamily = WorkupFonts.InterTight,
-      fontWeight = FontWeight.ExtraBold,
-      fontSize = 12.5.sp,
+      style = WorkupType.Chip,
       color = fg,
       maxLines = 1,
     )
+  }
+}
+
+/**
+ * Sharp 2000s hard-bordered text field that matches Workup's physical slab system
+ * across Paper Mint, Kinetic Classic, and Cyber Slate with WCAG-verified contrast.
+ */
+@Composable
+fun KineticTextField(
+  value: String,
+  onValueChange: (String) -> Unit,
+  label: String,
+  modifier: Modifier = Modifier,
+  placeholder: String = "",
+  singleLine: Boolean = true,
+  keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+  trailingClear: Boolean = false,
+) {
+  val palette = LocalKineticPalette.current
+  val interactionSource = remember { MutableInteractionSource() }
+  val isFocused by interactionSource.collectIsFocusedAsState()
+  val borderColor = if (isFocused) palette.slashAccent else palette.border
+  val borderWidth = if (isFocused) 2.2.dp else 1.6.dp
+
+  Column(
+    modifier = modifier,
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Text(
+      text = label.uppercase(),
+      style = WorkupType.DataLabel,
+      color = if (isFocused) palette.ink else palette.ink2,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .background(palette.plateWhite)
+        .border(borderWidth, borderColor)
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Box(
+        modifier = Modifier.weight(1f),
+        contentAlignment = Alignment.CenterStart,
+      ) {
+        if (value.isEmpty() && placeholder.isNotEmpty()) {
+          Text(
+            text = placeholder,
+            style = WorkupType.Body,
+            color = palette.ink2.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        BasicTextField(
+          value = value,
+          onValueChange = onValueChange,
+          singleLine = singleLine,
+          keyboardOptions = keyboardOptions,
+          interactionSource = interactionSource,
+          textStyle = WorkupType.Body.copy(color = palette.ink),
+          cursorBrush = SolidColor(palette.slashAccent),
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+      if (trailingClear && value.isNotEmpty()) {
+        Box(
+          modifier = Modifier
+            .background(palette.subtleBtnBg)
+            .border(1.dp, palette.border)
+            .clickable(role = Role.Button, onClick = { onValueChange("") })
+            .semantics { contentDescription = "Clear $label" }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = "×",
+            fontFamily = WorkupFonts.Anton,
+            fontSize = 14.sp,
+            color = palette.subtleBtnFg,
+          )
+        }
+      }
+    }
   }
 }
 
@@ -320,95 +436,104 @@ fun KineticChip(
 fun SegmentedGauge(
   fraction: Float,
   modifier: Modifier = Modifier,
-  height: Dp = 12.dp,
+  height: Dp = 14.dp,
   altTone: Boolean = false,
 ) {
   val palette = LocalKineticPalette.current
   val animationsEnabled = LocalAnimationsEnabled.current
   val clamped = fraction.coerceIn(0f, 1f)
-  val animated by animateFloatAsState(
+  val animatedState = animateFloatAsState(
     targetValue = clamped,
-    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.8f, stiffness = 240f) else tween(0),
+    animationSpec = if (animationsEnabled) spring(dampingRatio = 0.82f, stiffness = 280f) else tween(0),
     label = "gaugeFill",
   )
 
   val fillColor = if (altTone) palette.gaugeFillAlt else palette.gaugeFill
 
-  Canvas(
-    modifier = modifier
-      .fillMaxWidth()
-      .height(height),
-  ) {
-    val slant = 6.dp.toPx()
-    val trackPath = Path().apply {
-      moveTo(slant, 0f)
-      lineTo(size.width, 0f)
-      lineTo(size.width - slant, size.height)
-      lineTo(0f, size.height)
-      close()
-    }
-    drawPath(trackPath, color = palette.gaugeTrack)
-
-    val fillWidth = (size.width - slant) * animated
-    if (fillWidth > 1f) {
-      val fillPath = Path().apply {
-        moveTo(slant, 0f)
-        lineTo(slant + fillWidth, 0f)
-        lineTo(fillWidth, size.height)
-        lineTo(0f, size.height)
-        close()
-      }
-      drawPath(fillPath, color = fillColor)
-    }
-
-    val segCount = 10
-    for (i in 1 until segCount) {
-      val xTop = slant + (size.width - slant) * (i.toFloat() / segCount)
-      drawLine(
-        color = palette.plateWhite.copy(alpha = 0.85f),
-        start = Offset(xTop, 0f),
-        end = Offset(xTop - slant, size.height),
-        strokeWidth = 1.6.dp.toPx(),
-      )
-    }
-    drawPath(trackPath, color = palette.border, style = Stroke(width = 1.4.dp.toPx()))
-  }
-}
-
-/**
- * Diagonal 2000s kinetic stripe divider clipped cleanly inside its border.
- */
-@Composable
-fun KineticStripeRule(modifier: Modifier = Modifier, height: Dp = 8.dp) {
-  val palette = LocalKineticPalette.current
-  Canvas(
+  Box(
     modifier = modifier
       .fillMaxWidth()
       .height(height)
-      .border(1.dp, palette.border),
-  ) {
-    clipRect {
-      drawRect(color = palette.plateMint)
-      val stripeWidth = 8.dp.toPx()
-      var x = -size.height
-      while (x < size.width + size.height) {
-        val p = Path().apply {
-          moveTo(x, size.height)
-          lineTo(x + stripeWidth * 0.5f, size.height)
-          lineTo(x + size.height + stripeWidth * 0.5f, 0f)
-          lineTo(x + size.height, 0f)
+      .drawWithCache {
+        val slant = 6.dp.toPx()
+        val trackPath = Path().apply {
+          moveTo(slant, 0f)
+          lineTo(size.width, 0f)
+          lineTo(size.width - slant, size.height)
+          lineTo(0f, size.height)
           close()
         }
-        drawPath(p, color = palette.border.copy(alpha = 0.85f))
-        x += stripeWidth * 1.4f
-      }
-    }
-  }
+        val borderStroke = Stroke(width = 1.4.dp.toPx())
+        val sepColor = palette.plateWhite.copy(alpha = 0.85f)
+        val sepStroke = 1.6.dp.toPx()
+        onDrawBehind {
+          drawPath(trackPath, color = palette.gaugeTrack)
+
+          val fillWidth = (size.width - slant) * animatedState.value
+          if (fillWidth > 1f) {
+            val fillPath = Path().apply {
+              moveTo(slant, 0f)
+              lineTo(slant + fillWidth, 0f)
+              lineTo(fillWidth, size.height)
+              lineTo(0f, size.height)
+              close()
+            }
+            drawPath(fillPath, color = fillColor)
+          }
+
+          val segCount = 10
+          for (i in 1 until segCount) {
+            val xTop = slant + (size.width - slant) * (i.toFloat() / segCount)
+            drawLine(
+              color = sepColor,
+              start = Offset(xTop, 0f),
+              end = Offset(xTop - slant, size.height),
+              strokeWidth = sepStroke,
+            )
+          }
+          drawPath(trackPath, color = palette.border, style = borderStroke)
+        }
+      },
+  )
+}
+
+/**
+ * Diagonal 2000s kinetic stripe divider cached once per width via [drawWithCache].
+ */
+@Composable
+fun KineticStripeRule(modifier: Modifier = Modifier, height: Dp = 6.dp) {
+  val palette = LocalKineticPalette.current
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .height(height)
+      .border(1.dp, palette.border)
+      .drawWithCache {
+        val stripeWidth = 8.dp.toPx()
+        val combined = Path().apply {
+          var x = -size.height
+          while (x < size.width + size.height) {
+            moveTo(x, size.height)
+            lineTo(x + stripeWidth * 0.5f, size.height)
+            lineTo(x + size.height + stripeWidth * 0.5f, 0f)
+            lineTo(x + size.height, 0f)
+            close()
+            x += stripeWidth * 1.4f
+          }
+        }
+        val stripeColor = palette.border.copy(alpha = 0.85f)
+        onDrawBehind {
+          clipRect {
+            drawRect(color = palette.plateMint)
+            drawPath(combined, color = stripeColor)
+          }
+        }
+      },
+  )
 }
 
 /**
  * Clean 2000s page header without kickers, eyebrows, or filler subtitles.
- * Follows Compose convention: [modifier] is the first optional parameter.
  */
 @Composable
 fun KineticSectionHeader(
@@ -431,19 +556,16 @@ fun KineticSectionHeader(
     ) {
       Text(
         text = title,
-        fontFamily = WorkupFonts.DelaGothic,
-        fontSize = 24.sp,
-        lineHeight = 27.sp,
+        style = WorkupType.ScreenTitle,
         color = palette.ink,
         modifier = Modifier.weight(1f),
       )
       if (!trailingText.isNullOrBlank()) {
         Text(
           text = trailingText,
-          fontFamily = WorkupFonts.JetBrainsMono,
-          fontWeight = FontWeight.Bold,
-          fontSize = 12.sp,
+          style = WorkupType.DataLabel,
           color = palette.ink2,
+          modifier = Modifier.padding(start = 8.dp, bottom = 2.dp),
         )
       }
     }
@@ -452,7 +574,7 @@ fun KineticSectionHeader(
 }
 
 /**
- * Floating 2000s skewed bottom navigation dock with 48dp touch height.
+ * Floating 2000s skewed bottom navigation dock with 52dp accessible touch targets.
  */
 @Composable
 fun KineticBottomDock(
@@ -477,7 +599,7 @@ fun KineticBottomDock(
           strokeWidth = 2.dp.toPx(),
         )
       }
-      .padding(horizontal = 8.dp, vertical = 7.dp),
+      .padding(horizontal = 8.dp, vertical = 6.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -485,15 +607,15 @@ fun KineticBottomDock(
     ) {
       tabs.forEach { tab ->
         val selected = tab == currentTab
-        val lift by animateFloatAsState(
+        val liftState = animateFloatAsState(
           targetValue = if (selected) -3f else 0f,
-          animationSpec = if (animationsEnabled) spring(dampingRatio = 0.65f, stiffness = 500f) else tween(0),
+          animationSpec = if (animationsEnabled) spring(dampingRatio = 0.68f, stiffness = 540f) else tween(0),
           label = "dockLift",
         )
         DockItem(
           tab = tab,
           selected = selected,
-          liftDp = lift,
+          liftProvider = { liftState.value },
           slant = slant,
           onClick = { onSelect(tab) },
         )
@@ -506,7 +628,7 @@ fun KineticBottomDock(
 private fun RowScope.DockItem(
   tab: WorkupTab,
   selected: Boolean,
-  liftDp: Float,
+  liftProvider: () -> Float,
   slant: Shape,
   onClick: () -> Unit,
 ) {
@@ -517,9 +639,9 @@ private fun RowScope.DockItem(
   Box(
     modifier = Modifier
       .weight(1f)
-      .height(48.dp)
+      .height(50.dp)
       .graphicsLayer {
-        translationY = liftDp * density
+        translationY = liftProvider() * density
       }
       .padding(end = 3.dp, bottom = 3.dp)
       .drawBehind {
@@ -539,13 +661,14 @@ private fun RowScope.DockItem(
       .clip(slant)
       .background(bg)
       .then(if (selected) Modifier.border(2.dp, palette.border, slant) else Modifier)
-      .clickable(role = Role.Tab, onClick = onClick),
+      .clickable(role = Role.Tab, onClick = onClick)
+      .semantics { contentDescription = "${tab.label} tab" },
     contentAlignment = Alignment.Center,
   ) {
     Text(
       text = tab.code,
       fontFamily = WorkupFonts.Anton,
-      fontSize = 14.5.sp,
+      fontSize = 15.sp,
       letterSpacing = 0.9.sp,
       color = fg,
       maxLines = 1,
@@ -554,8 +677,7 @@ private fun RowScope.DockItem(
 }
 
 /**
- * Unified top header for dedicated nested sub-scenes with tactile BACK button (48dp touch target)
- * and crisp 2000s stripe divider.
+ * Unified top header for dedicated nested sub-scenes with 48dp BACK button.
  */
 @Composable
 fun SubSceneHeader(
@@ -580,14 +702,13 @@ fun SubSceneHeader(
       KineticButton(
         text = "← BACK",
         style = KineticButtonStyle.SUBTLE,
+        contentDescription = "Go back",
         onClick = onBack,
         modifier = Modifier.testTag("subscene_back_button"),
       )
       Text(
         text = title,
-        fontFamily = WorkupFonts.DelaGothic,
-        fontSize = 20.sp,
-        lineHeight = 23.sp,
+        style = WorkupType.SubSceneTitle,
         color = palette.ink,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -603,7 +724,7 @@ fun SubSceneHeader(
 
 /**
  * Clean flat-divider navigation row for directory slabs (Home choices, Log hub, Setup directory).
- * Guarantees >= 56dp height and crisp contrast without nested cards.
+ * Uses readable 16sp InterTight titles and 13.5sp InterTight details (no tiny mono subtitles).
  */
 @Composable
 fun KineticNavRow(
@@ -619,8 +740,9 @@ fun KineticNavRow(
   Row(
     modifier = modifier
       .fillMaxWidth()
+      .defaultMinSize(minHeight = 60.dp)
       .clickable(onClick = onClick)
-      .padding(horizontal = 14.dp, vertical = 10.dp),
+      .padding(horizontal = 14.dp, vertical = 9.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
@@ -630,9 +752,7 @@ fun KineticNavRow(
     ) {
       Text(
         text = title,
-        fontFamily = WorkupFonts.InterTight,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 15.5.sp,
+        style = WorkupType.RowTitle,
         color = palette.ink,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -640,9 +760,7 @@ fun KineticNavRow(
       if (!detail.isNullOrBlank()) {
         Text(
           text = detail,
-          fontFamily = WorkupFonts.JetBrainsMono,
-          fontWeight = FontWeight.Bold,
-          fontSize = 11.sp,
+          style = WorkupType.Detail,
           color = palette.ink2,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -669,8 +787,7 @@ fun KineticFlatDivider(modifier: Modifier = Modifier) {
 }
 
 /**
- * Sticky bottom action bar for editor/builder sub-scenes and active sessions
- * so primary save/action buttons stay 1 tap away without scrolling.
+ * Sticky bottom action bar for editor/builder sub-scenes and active sessions.
  */
 @Composable
 fun SubSceneStickyFooter(
@@ -698,7 +815,7 @@ fun SubSceneStickyFooter(
 }
 
 /**
- * Crisp 2000s 3-pip hardware difficulty indicator (EASY / MED / HARD) with verified WCAG contrast.
+ * Crisp 2000s 3-pip hardware difficulty indicator (EASY / MED / HARD) at 12sp readability floor.
  */
 @Composable
 fun DifficultyBadge(
@@ -719,21 +836,20 @@ fun DifficultyBadge(
 
   Row(
     modifier = modifier
+      .semantics { contentDescription = "Difficulty: ${difficulty.label}" }
       .background(bg)
-      .border(1.dp, palette.border)
-      .padding(horizontal = 6.dp, vertical = 2.dp),
+      .border(1.2.dp, palette.border)
+      .padding(horizontal = 7.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
-    // 3 stepped mechanical level pips
     Canvas(
       modifier = Modifier
-        .height(8.dp)
-        .padding(end = 1.dp)
-        .defaultMinSize(minWidth = 14.dp),
+        .height(10.dp)
+        .defaultMinSize(minWidth = 15.dp),
     ) {
-      val barW = 3.2.dp.toPx()
-      val gap = 1.8.dp.toPx()
+      val barW = 3.5.dp.toPx()
+      val gap = 2.dp.toPx()
       for (i in 0 until 3) {
         val hFrac = when (i) {
           0 -> 0.5f
@@ -751,10 +867,7 @@ fun DifficultyBadge(
     }
     Text(
       text = difficulty.shortCode,
-      fontFamily = WorkupFonts.JetBrainsMono,
-      fontWeight = FontWeight.Bold,
-      fontSize = 9.5.sp,
-      letterSpacing = 0.6.sp,
+      style = WorkupType.DataLabel,
       color = fg,
       maxLines = 1,
     )
@@ -775,7 +888,7 @@ fun openExternalTutorialUrl(context: Context, url: String): Boolean {
 }
 
 /**
- * Compact tactile 2000s button that opens a short YouTube form tutorial.
+ * Tactile 2000s button that opens a short YouTube form tutorial.
  */
 @Composable
 fun YoutubeTutorialButton(
@@ -786,6 +899,7 @@ fun YoutubeTutorialButton(
   KineticButton(
     text = "▶ YT",
     style = KineticButtonStyle.SUBTLE,
+    contentDescription = "Watch short YouTube tutorial",
     onClick = { onClickOpen(url) },
     modifier = modifier,
   )

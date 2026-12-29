@@ -1,6 +1,7 @@
 package com.workup.app.ui
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -38,6 +39,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 enum class WorkupTab(val num: String, val code: String, val label: String) {
@@ -47,6 +51,7 @@ enum class WorkupTab(val num: String, val code: String, val label: String) {
   SETTINGS("04", "SETUP", "Prefs"),
 }
 
+@Immutable
 sealed interface WorkupSubScene {
   data object LogWalk : WorkupSubScene
   data object WeightStart : WorkupSubScene
@@ -62,6 +67,7 @@ sealed interface WorkupSubScene {
   data object PrivacyData : WorkupSubScene
 }
 
+@Immutable
 data class CutInBannerState(
   val id: Long,
   val num: String,
@@ -69,6 +75,7 @@ data class CutInBannerState(
   val tag: String,
 )
 
+@Immutable
 data class WorkupUiState(
   val snapshot: WorkupSnapshot = WorkupSnapshot(),
   val currentTab: WorkupTab = WorkupTab.HOME,
@@ -79,7 +86,10 @@ data class WorkupUiState(
   val activeSession: ActiveSessionDraft? = null,
   val showKeepGoingCue: Boolean = false,
   val showSafetySheet: Boolean = false,
+  val restTimerRunning: Boolean = false,
+  val restTimerSeconds: Long = 0L,
   val statusBanner: String? = null,
+  val bannerCanUndoDelete: Boolean = false,
   val cutIn: CutInBannerState? = null,
 ) {
   val currentSubScene: WorkupSubScene?
@@ -90,6 +100,7 @@ data class WorkupUiState(
       sessions = snapshot.sessions,
       preferences = snapshot.preferences,
       dismissedInCurrentInteraction = dismissedSuggestions,
+      nowEpochMs = if (snapshot.evaluatedAtEpochMs > 0L) snapshot.evaluatedAtEpochMs else System.currentTimeMillis(),
     )
 }
 
@@ -103,7 +114,7 @@ class WorkupViewModel(
     WorkupUiState(
       snapshot = repository.snapshot.value,
       greeting = AutonomyEngine.greetingForAppOpen(clock()),
-      activeSession = repository.snapshot.value.activeDraft,
+      activeSession = restoreDraftWithWallClock(repository.snapshot.value.activeDraft, clock()),
     ),
   )
   val uiState: StateFlow<WorkupUiState> = _uiState.asStateFlow()
@@ -111,6 +122,9 @@ class WorkupViewModel(
   private var tickerJob: Job? = null
   private var cutInJob: Job? = null
   private var bannerJob: Job? = null
+  private var notesSaveJob: Job? = null
+  private var lastDeletedSession: WorkoutSession? = null
+  private var lastForegroundDate: LocalDate = localDateFor(clock())
   private var interactionSeed = 1
   private var cutInSeq = 0L
 
@@ -120,8 +134,96 @@ class WorkupViewModel(
         _uiState.update { it.copy(snapshot = snap) }
       }
     }
-    if (_uiState.value.activeSession?.isRunning == true) {
-      startSessionTicker()
+    val restored = _uiState.value.activeSession
+    if (restored != null) {
+      if (restored != repository.snapshot.value.activeDraft) {
+        repository.saveActiveDraft(restored)
+      }
+      if (restored.isRunning) {
+        startSessionTicker()
+      }
+    }
+  }
+
+  private fun localDateFor(epochMs: Long): LocalDate =
+    Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+
+  private fun restoreDraftWithWallClock(draft: ActiveSessionDraft?, nowMs: Long): ActiveSessionDraft? {
+    if (draft == null) return null
+    val normalized = if (draft.accumulatedElapsedMs == 0L && draft.elapsedSeconds > 0L) {
+      draft.copy(
+        accumulatedElapsedMs = draft.elapsedSeconds * 1000L,
+        lastSyncWallMs = if (draft.lastSyncWallMs > 0L) draft.lastSyncWallMs else nowMs,
+      )
+    } else {
+      draft
+    }
+    return if (normalized.isRunning) {
+      flushRunningDraft(normalized, nowMs, fallbackStepMs = 0L)
+    } else {
+      normalized
+    }
+  }
+
+  /**
+   * Advances a running draft accurately using real wall-clock deltas (so screen lock / Doze /
+   * process death never stall or drift the timer), while falling back cleanly to [fallbackStepMs]
+   * when deterministic tests drive virtual coroutine time against a fixed clock.
+   */
+  private fun flushRunningDraft(
+    draft: ActiveSessionDraft,
+    nowMs: Long,
+    fallbackStepMs: Long,
+  ): ActiveSessionDraft {
+    if (!draft.isRunning) return draft
+    val baseWall = if (draft.lastSyncWallMs > 0L) draft.lastSyncWallMs else draft.startedAtEpochMs
+    val rawWallDelta = (nowMs - baseWall).coerceAtLeast(0L)
+    val stepMs = if (rawWallDelta > 0L) rawWallDelta else fallbackStepMs
+    if (stepMs <= 0L) return draft.copy(lastSyncWallMs = nowMs)
+
+    val nextAccumMs = draft.accumulatedElapsedMs + stepMs
+    val nextSec = nextAccumMs / 1000L
+    val addedDistKm = if (draft.activityType == ActivityType.TREADMILL_WALK) {
+      draft.speedKmh * (stepMs / 3_600_000.0)
+    } else {
+      0.0
+    }
+    val nextDist = draft.distanceKm + addedDistKm
+    return draft.copy(
+      accumulatedElapsedMs = nextAccumMs,
+      elapsedSeconds = nextSec,
+      lastSyncWallMs = nowMs,
+      distanceKm = nextDist,
+    )
+  }
+
+  /**
+   * Called from Activity onResume so wall-clock timer catches up immediately after screen lock
+   * and calendar-bound greeting/buckets stay fresh across midnight.
+   */
+  fun onAppForegrounded() {
+    val now = clock()
+    val today = localDateFor(now)
+    if (today != lastForegroundDate) {
+      lastForegroundDate = today
+      repository.refreshForClock()
+      _uiState.update { it.copy(greeting = AutonomyEngine.greetingForAppOpen(now)) }
+    }
+    val draft = _uiState.value.activeSession
+    if (draft != null && draft.isRunning) {
+      val synced = flushRunningDraft(draft, now, fallbackStepMs = 0L)
+      val shouldCueNow = synced.fiveMinStarterActive && !synced.softCuePromptedOnce && synced.elapsedSeconds >= 300L
+      val finalDraft = synced.copy(softCuePromptedOnce = synced.softCuePromptedOnce || shouldCueNow)
+      _uiState.update {
+        it.copy(
+          activeSession = finalDraft,
+          showKeepGoingCue = it.showKeepGoingCue || shouldCueNow,
+        )
+      }
+      repository.saveActiveDraft(finalDraft)
+      if (tickerJob?.isActive != true) {
+        startSessionTicker()
+      }
     }
   }
 
@@ -159,27 +261,36 @@ class WorkupViewModel(
     _uiState.update { it.copy(cutIn = CutInBannerState(id, num, title, tag)) }
     cutInJob?.cancel()
     cutInJob = viewModelScope.launch {
-      delay(900L)
+      delay(800L)
       _uiState.update { state ->
         if (state.cutIn?.id == id) state.copy(cutIn = null) else state
       }
     }
   }
 
-  fun showStatusBanner(message: String) {
-    _uiState.update { it.copy(statusBanner = message) }
+  fun showStatusBanner(message: String, canUndoDelete: Boolean = false) {
+    if (!canUndoDelete) {
+      lastDeletedSession = null
+    }
+    _uiState.update { it.copy(statusBanner = message, bannerCanUndoDelete = canUndoDelete) }
     bannerJob?.cancel()
     bannerJob = viewModelScope.launch {
-      delay(3600L)
+      delay(if (canUndoDelete) 5500L else 3600L)
       _uiState.update { state ->
-        if (state.statusBanner == message) state.copy(statusBanner = null) else state
+        if (state.statusBanner == message) {
+          if (canUndoDelete) lastDeletedSession = null
+          state.copy(statusBanner = null, bannerCanUndoDelete = false)
+        } else {
+          state
+        }
       }
     }
   }
 
   fun dismissStatusBanner() {
     bannerJob?.cancel()
-    _uiState.update { it.copy(statusBanner = null) }
+    lastDeletedSession = null
+    _uiState.update { it.copy(statusBanner = null, bannerCanUndoDelete = false) }
   }
 
   // ---- Starting & Running Sessions ----
@@ -197,10 +308,13 @@ class WorkupViewModel(
       TreadmillIntensity.OPEN, TreadmillIntensity.CUSTOM -> prefs.preferredTreadmillInclinePercent
       else -> intensity.defaultInclinePercent
     }
+    val now = clock()
     val draft = ActiveSessionDraft(
       activityType = ActivityType.TREADMILL_WALK,
-      startedAtEpochMs = clock(),
+      startedAtEpochMs = now,
       elapsedSeconds = 0L,
+      accumulatedElapsedMs = 0L,
+      lastSyncWallMs = now,
       isRunning = true,
       trackingMinimal = prefs.hideLiveMetricsByDefault,
       speedKmh = speed,
@@ -241,10 +355,13 @@ class WorkupViewModel(
       emptyList()
     }
 
+    val now = clock()
     val draft = ActiveSessionDraft(
       activityType = ActivityType.WEIGHT_TRAINING,
-      startedAtEpochMs = clock(),
+      startedAtEpochMs = now,
       elapsedSeconds = 0L,
+      accumulatedElapsedMs = 0L,
+      lastSyncWallMs = now,
       isRunning = true,
       trackingMinimal = prefs.hideLiveMetricsByDefault,
       resistanceSplit = routine?.split ?: split,
@@ -261,10 +378,13 @@ class WorkupViewModel(
 
   fun startMobilitySession() {
     val prefs = _uiState.value.snapshot.preferences
+    val now = clock()
     val draft = ActiveSessionDraft(
       activityType = ActivityType.MOBILITY_STRETCHING,
-      startedAtEpochMs = clock(),
+      startedAtEpochMs = now,
       elapsedSeconds = 0L,
+      accumulatedElapsedMs = 0L,
+      lastSyncWallMs = now,
       isRunning = true,
       trackingMinimal = prefs.hideLiveMetricsByDefault,
     )
@@ -284,6 +404,8 @@ class WorkupViewModel(
         decideLaterActive = false,
         showKeepGoingCue = false,
         showSafetySheet = false,
+        restTimerRunning = false,
+        restTimerSeconds = 0L,
       )
     }
     triggerCutIn("GO", cutInTitle, cutInTag)
@@ -293,41 +415,71 @@ class WorkupViewModel(
   private fun startSessionTicker() {
     tickerJob?.cancel()
     tickerJob = viewModelScope.launch {
+      var tickCount = 0L
       while (isActive) {
         delay(1000L)
-        val draft = _uiState.value.activeSession ?: break
-        if (!draft.isRunning) continue
-        val nextSec = draft.elapsedSeconds + 1L
-        val nextDist = if (draft.activityType == ActivityType.TREADMILL_WALK) {
-          draft.distanceKm + (draft.speedKmh / 3600.0)
-        } else {
-          draft.distanceKm
+        tickCount++
+        val state = _uiState.value
+        val draft = state.activeSession ?: break
+        val now = clock()
+
+        val nextRestSec = if (state.restTimerRunning) state.restTimerSeconds + 1L else state.restTimerSeconds
+
+        if (!draft.isRunning) {
+          if (state.restTimerRunning) {
+            _uiState.update { it.copy(restTimerSeconds = nextRestSec) }
+          }
+          continue
         }
-        val shouldCueNow = draft.fiveMinStarterActive && !draft.softCuePromptedOnce && nextSec >= 300L
-        val updated = draft.copy(
-          elapsedSeconds = nextSec,
-          distanceKm = nextDist,
-          softCuePromptedOnce = draft.softCuePromptedOnce || shouldCueNow,
+
+        val flushed = flushRunningDraft(draft, now, fallbackStepMs = 1000L)
+        val shouldCueNow = flushed.fiveMinStarterActive && !flushed.softCuePromptedOnce && flushed.elapsedSeconds >= 300L
+        val updated = flushed.copy(
+          softCuePromptedOnce = flushed.softCuePromptedOnce || shouldCueNow,
         )
-        _uiState.update { state ->
-          state.copy(
+        _uiState.update { cur ->
+          cur.copy(
             activeSession = updated,
-            showKeepGoingCue = state.showKeepGoingCue || shouldCueNow,
+            showKeepGoingCue = cur.showKeepGoingCue || shouldCueNow,
+            restTimerSeconds = nextRestSec,
           )
         }
-        if (nextSec % 10L == 0L) {
+        if (tickCount % 10L == 0L || shouldCueNow) {
           repository.saveActiveDraft(updated)
         }
       }
     }
   }
 
+  fun toggleRestTimer() {
+    _uiState.update { state ->
+      val nextRunning = !state.restTimerRunning
+      state.copy(restTimerRunning = nextRunning)
+    }
+    if (_uiState.value.restTimerRunning && tickerJob?.isActive != true) {
+      startSessionTicker()
+    }
+  }
+
+  fun resetRestTimer() {
+    _uiState.update { it.copy(restTimerRunning = false, restTimerSeconds = 0L) }
+  }
+
   fun toggleSessionPaused() {
     val draft = _uiState.value.activeSession ?: return
-    val updated = draft.copy(isRunning = !draft.isRunning)
+    val now = clock()
+    val updated = if (draft.isRunning) {
+      flushRunningDraft(draft, now, fallbackStepMs = 0L).copy(isRunning = false)
+    } else {
+      draft.copy(isRunning = true, lastSyncWallMs = now)
+    }
     _uiState.update { it.copy(activeSession = updated) }
     repository.saveActiveDraft(updated)
-    if (updated.isRunning) startSessionTicker() else tickerJob?.cancel()
+    if (updated.isRunning || _uiState.value.restTimerRunning) {
+      startSessionTicker()
+    } else {
+      tickerJob?.cancel()
+    }
   }
 
   fun toggleSessionMinimalTracking() {
@@ -343,7 +495,9 @@ class WorkupViewModel(
     intensity: TreadmillIntensity? = null,
     distanceKm: Double? = null,
   ) {
-    val draft = _uiState.value.activeSession ?: return
+    val rawDraft = _uiState.value.activeSession ?: return
+    // Flush accrued distance at the PREVIOUS speed before applying the new speed!
+    val draft = flushRunningDraft(rawDraft, clock(), fallbackStepMs = 0L)
     val nextIntensity = intensity ?: draft.intensity
     val nextSpeed = (speedKmh ?: draft.speedKmh).coerceIn(0.5, 20.0)
     val nextIncline = (inclinePercent ?: draft.inclinePercent).coerceIn(0.0, 20.0)
@@ -435,14 +589,19 @@ class WorkupViewModel(
     val draft = _uiState.value.activeSession ?: return
     val updated = draft.copy(notes = notes)
     _uiState.update { it.copy(activeSession = updated) }
+    notesSaveJob?.cancel()
+    notesSaveJob = viewModelScope.launch {
+      delay(400L)
+      _uiState.value.activeSession?.let { repository.saveActiveDraft(it) }
+    }
   }
 
   fun openSafetyCheck() {
     val draft = _uiState.value.activeSession
     if (draft != null && draft.isRunning) {
-      val paused = draft.copy(isRunning = false)
+      val paused = flushRunningDraft(draft, clock(), fallbackStepMs = 0L).copy(isRunning = false)
       repository.saveActiveDraft(paused)
-      tickerJob?.cancel()
+      if (!_uiState.value.restTimerRunning) tickerJob?.cancel()
       _uiState.update { it.copy(activeSession = paused, showSafetySheet = true) }
     } else {
       _uiState.update { it.copy(showSafetySheet = true) }
@@ -455,13 +614,21 @@ class WorkupViewModel(
 
   /**
    * Saves the active session with whatever duration was actually performed (even 10 seconds or 2 minutes).
-   * Never classifies a short session as a failure.
+   * Never classifies a short session as a failure, and preserves exact segment-accumulated distance.
    */
   fun saveActiveSession(stoppedForDiscomfort: Boolean = false) {
-    val draft = _uiState.value.activeSession ?: return
+    val rawDraft = _uiState.value.activeSession ?: return
     tickerJob?.cancel()
+    notesSaveJob?.cancel()
     val now = clock()
+    val draft = flushRunningDraft(rawDraft, now, fallbackStepMs = 0L)
     val actualDuration = draft.elapsedSeconds.coerceAtLeast(1L)
+    val finalDistanceKm = if (draft.distanceKm > 0.0) {
+      draft.distanceKm
+    } else {
+      ProgressCalculator.estimateDistanceKm(draft.speedKmh, actualDuration)
+    }
+
     val session = WorkoutSession(
       id = UUID.randomUUID().toString(),
       activityType = draft.activityType,
@@ -472,9 +639,7 @@ class WorkupViewModel(
         TreadmillDetails(
           speedKmh = draft.speedKmh,
           inclinePercent = draft.inclinePercent,
-          distanceKm = draft.distanceKm.coerceAtLeast(
-            ProgressCalculator.estimateDistanceKm(draft.speedKmh, actualDuration),
-          ),
+          distanceKm = finalDistanceKm,
           intensity = draft.intensity,
           usedFiveMinStarter = draft.fiveMinStarterActive,
         )
@@ -515,6 +680,8 @@ class WorkupViewModel(
         activeSession = null,
         showKeepGoingCue = false,
         showSafetySheet = false,
+        restTimerRunning = false,
+        restTimerSeconds = 0L,
       )
     }
     showStatusBanner(baseConfirm)
@@ -525,12 +692,15 @@ class WorkupViewModel(
    */
   fun abandonActiveSession(switchToRest: Boolean = false) {
     tickerJob?.cancel()
+    notesSaveJob?.cancel()
     repository.saveActiveDraft(null)
     _uiState.update {
       it.copy(
         activeSession = null,
         showKeepGoingCue = false,
         showSafetySheet = false,
+        restTimerRunning = false,
+        restTimerSeconds = 0L,
       )
     }
     if (switchToRest) {
@@ -620,7 +790,12 @@ class WorkupViewModel(
   // ---- Goals (Flexible, Optional, No-Justification Delete) ----
 
   fun saveGoal(goal: FlexibleGoal) {
-    repository.upsertGoal(goal)
+    val normalized = if (goal.minTarget != null && goal.maxTarget != null && goal.minTarget > goal.maxTarget) {
+      goal.copy(minTarget = goal.maxTarget, maxTarget = goal.minTarget)
+    } else {
+      goal
+    }
+    repository.upsertGoal(normalized)
     showStatusBanner("Goal saved as a flexible reference.")
   }
 
@@ -643,9 +818,10 @@ class WorkupViewModel(
     muscleGroups: List<MuscleGroup>,
     difficulty: ExerciseDifficulty = ExerciseDifficulty.BEGINNER,
     note: String = "",
-  ) {
+    alsoAddToActiveSession: Boolean = false,
+  ): ExerciseDefinition? {
     val trimmed = name.trim()
-    if (trimmed.isEmpty()) return
+    if (trimmed.isEmpty()) return null
     val def = ExerciseDefinition(
       id = "custom_${UUID.randomUUID()}",
       name = trimmed,
@@ -655,7 +831,13 @@ class WorkupViewModel(
       note = note.trim(),
     )
     repository.upsertExercise(def)
-    showStatusBanner("Added $trimmed.")
+    if (alsoAddToActiveSession && _uiState.value.activeSession?.activityType == ActivityType.WEIGHT_TRAINING) {
+      addExerciseToActiveSession(def)
+      showStatusBanner("Added $trimmed to your session.")
+    } else {
+      showStatusBanner("Added $trimmed.")
+    }
+    return def
   }
 
   fun toggleFavouriteExercise(id: String) = repository.toggleFavouriteExercise(id)
@@ -727,10 +909,6 @@ class WorkupViewModel(
     repository.updatePreferences { it.copy(weightUnit = unit) }
   }
 
-  fun setSoundEffectsEnabled(enabled: Boolean) {
-    repository.updatePreferences { it.copy(soundEffectsEnabled = enabled) }
-  }
-
   fun updateNotificationSettings(transform: (NotificationSettings) -> NotificationSettings) {
     var updatedSettings = NotificationSettings()
     repository.updatePreferences { prefs ->
@@ -743,8 +921,25 @@ class WorkupViewModel(
   fun exportJson(): String = repository.exportToJson()
   fun exportCsv(): String = repository.exportSessionsCsv()
 
+  fun importJson(rawJson: String, replaceExisting: Boolean = false): Boolean {
+    val result = repository.importFromJson(rawJson, replaceExisting = replaceExisting)
+    return result.fold(
+      onSuccess = { summary ->
+        val mode = if (replaceExisting) "Restored" else "Imported"
+        showStatusBanner("$mode ${summary.sessionsImported} sessions & ${summary.goalsImported} goals.")
+        true
+      },
+      onFailure = {
+        showStatusBanner("Could not read that Workup backup file.")
+        false
+      },
+    )
+  }
+
   fun deleteAllData() {
     tickerJob?.cancel()
+    notesSaveJob?.cancel()
+    lastDeletedSession = null
     repository.deleteAllUserData()
     onSyncNotifications(NotificationSettings(enabled = false))
     _uiState.update {
@@ -755,14 +950,26 @@ class WorkupViewModel(
         dismissedSuggestions = emptySet(),
         showKeepGoingCue = false,
         showSafetySheet = false,
+        restTimerRunning = false,
+        restTimerSeconds = 0L,
       )
     }
     showStatusBanner("All local Workup data has been cleared.")
   }
 
   fun deleteSession(sessionId: String) {
-    repository.deleteSession(sessionId)
-    showStatusBanner("Session entry removed.")
+    val removed = repository.deleteSession(sessionId)
+    if (removed != null) {
+      lastDeletedSession = removed
+      showStatusBanner("Session entry removed.", canUndoDelete = true)
+    }
+  }
+
+  fun undoLastDeletedSession() {
+    val session = lastDeletedSession ?: return
+    lastDeletedSession = null
+    repository.restoreSession(session)
+    showStatusBanner("Session restored.")
   }
 
   class Factory(

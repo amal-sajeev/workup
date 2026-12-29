@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.workup.app.domain.ActivityType
 import com.workup.app.domain.ProgressCalculator
 import com.workup.app.domain.ResistanceSplit
@@ -36,7 +35,7 @@ import com.workup.app.ui.kinetic.PowerStartButton
 import com.workup.app.ui.kinetic.SlabDirection
 import com.workup.app.ui.kinetic.SlabVariant
 import com.workup.app.ui.theme.LocalKineticPalette
-import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -63,8 +62,8 @@ fun HomeScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(scrollState)
-      .padding(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     KineticSectionHeader(title = state.greeting)
 
@@ -73,22 +72,23 @@ fun HomeScreen(
       direction = SlabDirection.LEFT,
       staggerIndex = 0,
       variant = SlabVariant.MINT,
+      contentPadding = 12.dp,
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         PowerStartButton(
           label = WorkupCopy.quickWalkCta.uppercase(),
           subLabel = ActivityType.TREADMILL_WALK.displayName.uppercase(),
           onClick = onStartOpenWalk,
           modifier = Modifier
-            .weight(1.2f)
+            .weight(1.22f)
             .testTag("start_walk_button"),
         )
         Column(
-          modifier = Modifier.weight(0.9f),
+          modifier = Modifier.weight(0.88f),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           KineticButton(
@@ -120,8 +120,7 @@ fun HomeScreen(
       ) {
         Text(
           text = "No decision needed right now.",
-          fontFamily = WorkupFonts.DelaGothic,
-          fontSize = 18.sp,
+          style = WorkupType.CardTitle,
           color = palette.calmRestFg,
         )
         Spacer(Modifier.height(10.dp))
@@ -172,30 +171,30 @@ fun HomeScreen(
       }
     }
 
-    // 3. Optional Dismissible Idea Strip (compact, single line)
+    // 3. Optional Dismissible Idea Strip (compact, readable)
     val suggestion = state.currentSuggestion
     if (suggestion != null && !state.decideLaterActive) {
       PhysicalSlab(
         direction = SlabDirection.LEFT,
         staggerIndex = 2,
         variant = SlabVariant.WHITE,
+        contentPadding = 12.dp,
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Text(
             text = suggestion.headline,
-            fontFamily = WorkupFonts.InterTight,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 15.sp,
+            style = WorkupType.RowTitle,
             color = palette.ink,
             modifier = Modifier.weight(1f),
           )
           KineticButton(
             text = "GO",
             style = KineticButtonStyle.MINT,
+            contentDescription = "Try suggestion: ${suggestion.headline}",
             onClick = {
               when (suggestion.activityType) {
                 ActivityType.TREADMILL_WALK -> onStartFiveMinWalk()
@@ -211,6 +210,7 @@ fun HomeScreen(
           KineticButton(
             text = "NO",
             style = KineticButtonStyle.SUBTLE,
+            contentDescription = "Dismiss suggestion",
             onClick = onDismissSuggestion,
             modifier = Modifier.testTag("dismiss_suggestion_button"),
           )
@@ -225,12 +225,11 @@ fun HomeScreen(
         direction = SlabDirection.BOTTOM,
         staggerIndex = 3,
         variant = SlabVariant.CALM_REST,
+        contentPadding = 12.dp,
       ) {
         Text(
           text = recovery.message,
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.Bold,
-          fontSize = 13.5.sp,
+          style = WorkupType.Body.copy(fontWeight = FontWeight.Bold),
           color = palette.calmRestFg,
         )
       }
@@ -242,6 +241,7 @@ fun HomeScreen(
       direction = SlabDirection.BOTTOM,
       staggerIndex = 3,
       variant = SlabVariant.INK,
+      contentPadding = 12.dp,
       onClick = onOpenProgress,
     ) {
       Row(
@@ -276,18 +276,15 @@ private fun CumulativeMiniStat(
   accent: Color,
 ) {
   val palette = LocalKineticPalette.current
-  Column {
+  Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     Text(
       text = label,
-      fontFamily = WorkupFonts.JetBrainsMono,
-      fontWeight = FontWeight.Bold,
-      fontSize = 10.sp,
+      style = WorkupType.DataLabel,
       color = palette.onInk2,
     )
     Text(
       text = value,
-      fontFamily = WorkupFonts.Anton,
-      fontSize = 23.sp,
+      style = WorkupType.DataMetric,
       color = accent,
     )
   }

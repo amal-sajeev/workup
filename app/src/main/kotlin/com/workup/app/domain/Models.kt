@@ -1,5 +1,6 @@
 package com.workup.app.domain
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -64,6 +65,7 @@ enum class AppThemeStyle(val label: String, val shortLabel: String) {
   CYBER_SLATE("Cyber Slate", "CYBER"),
 }
 
+@Immutable
 @Serializable
 data class TreadmillDetails(
   val speedKmh: Double = 4.5,
@@ -73,12 +75,14 @@ data class TreadmillDetails(
   val usedFiveMinStarter: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class ResistanceSet(
   val reps: Int = 8,
   val weightKg: Double = 0.0,
 )
 
+@Immutable
 @Serializable
 data class ExerciseLogEntry(
   val exerciseId: String,
@@ -87,6 +91,7 @@ data class ExerciseLogEntry(
   val sets: List<ResistanceSet> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class ResistanceDetails(
   val split: ResistanceSplit = ResistanceSplit.OPEN,
@@ -95,11 +100,13 @@ data class ResistanceDetails(
   val exercises: List<ExerciseLogEntry> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class MobilityDetails(
   val focusAreas: List<String> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class WorkoutSession(
   val id: String,
@@ -115,6 +122,7 @@ data class WorkoutSession(
   val notes: String = "",
 )
 
+@Immutable
 @Serializable
 data class ExerciseDefinition(
   val id: String,
@@ -135,6 +143,7 @@ data class ExerciseDefinition(
   }
 }
 
+@Immutable
 @Serializable
 data class WorkoutRoutine(
   val id: String,
@@ -162,6 +171,7 @@ enum class GoalWindow(val label: String) {
   MONTHLY("This month"),
 }
 
+@Immutable
 @Serializable
 data class FlexibleGoal(
   val id: String,
@@ -180,6 +190,7 @@ data class FlexibleGoal(
   val notes: String = "",
 )
 
+@Immutable
 @Serializable
 data class NotificationSettings(
   val enabled: Boolean = false,
@@ -192,6 +203,7 @@ data class NotificationSettings(
   val lastSentDateKey: String? = null,
 )
 
+@Immutable
 @Serializable
 data class UserPreferences(
   val themeStyle: AppThemeStyle = AppThemeStyle.PAPER_MINT,
@@ -207,11 +219,10 @@ data class UserPreferences(
   val preferredTreadmillSpeedKmh: Double = 4.5,
   val preferredTreadmillInclinePercent: Double = 1.0,
   val preferredDurationMinutes: Int = 10,
-  val preferredTimeOfDay: String = "Anytime",
-  val soundEffectsEnabled: Boolean = false,
   val notificationSettings: NotificationSettings = NotificationSettings(),
 )
 
+@Immutable
 data class PersonalRecords(
   val longestWalkSeconds: Long = 0L,
   val farthestWalkKm: Double = 0.0,
@@ -219,6 +230,7 @@ data class PersonalRecords(
   val mostRepsByExercise: Map<String, Int> = emptyMap(),
 )
 
+@Immutable
 data class PeriodBucket(
   val label: String,
   val walkMinutes: Int,
@@ -227,13 +239,20 @@ data class PeriodBucket(
   val resistanceSessions: Int,
   val mobilitySessions: Int,
   val totalMovementMinutes: Int,
+  val walkSeconds: Long = walkMinutes * 60L,
+  val resistanceSeconds: Long = resistanceMinutes * 60L,
+  val mobilitySeconds: Long = mobilityMinutes * 60L,
+  val totalMovementSeconds: Long = totalMovementMinutes * 60L,
 )
 
+@Immutable
 data class SessionPulsePoint(
   val activityType: ActivityType,
   val durationMinutes: Float,
+  val durationSeconds: Long = (durationMinutes * 60f).toLong().coerceAtLeast(0L),
 )
 
+@Immutable
 data class CumulativeProgress(
   val totalWalkingSeconds: Long = 0L,
   val totalWalkingDistanceKm: Double = 0.0,
@@ -258,6 +277,7 @@ data class CumulativeProgress(
   val previousMonthMinutes: Int = 0,
 )
 
+@Immutable
 data class GoalReferenceProgress(
   val goal: FlexibleGoal,
   val currentValue: Double,
@@ -265,6 +285,7 @@ data class GoalReferenceProgress(
   val gaugeFraction: Float,
 )
 
+@Immutable
 data class WorkoutSuggestion(
   val activityType: ActivityType,
   val headline: String,
@@ -272,17 +293,21 @@ data class WorkoutSuggestion(
   val suggestedSplit: ResistanceSplit? = null,
 )
 
+@Immutable
 data class RecoveryNote(
   val title: String,
   val message: String,
   val recentMuscleGroups: List<MuscleGroup>,
 )
 
+@Immutable
 @Serializable
 data class ActiveSessionDraft(
   val activityType: ActivityType,
   val startedAtEpochMs: Long,
   val elapsedSeconds: Long = 0L,
+  val accumulatedElapsedMs: Long = elapsedSeconds * 1000L,
+  val lastSyncWallMs: Long = startedAtEpochMs,
   val isRunning: Boolean = true,
   val trackingMinimal: Boolean = false,
   val speedKmh: Double = 4.5,
@@ -299,6 +324,7 @@ data class ActiveSessionDraft(
   val notes: String = "",
 )
 
+@Immutable
 @Serializable
 data class WorkupExportBundle(
   val schemaVersion: Int = 1,

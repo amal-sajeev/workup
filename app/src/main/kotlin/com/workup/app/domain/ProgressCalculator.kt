@@ -15,6 +15,24 @@ import kotlin.math.roundToInt
  */
 object ProgressCalculator {
 
+  const val KM_TO_MI = 0.621371
+  const val KG_TO_LB = 2.20462
+
+  fun kmToUnit(km: Double, unit: DistanceUnit): Double =
+    if (unit == DistanceUnit.MI) km * KM_TO_MI else km
+
+  fun unitToKm(value: Double, unit: DistanceUnit): Double =
+    if (unit == DistanceUnit.MI) value / KM_TO_MI else value
+
+  fun kgToUnit(kg: Double, unit: WeightUnit): Double =
+    if (unit == WeightUnit.LB) kg * KG_TO_LB else kg
+
+  fun unitToKg(value: Double, unit: WeightUnit): Double =
+    if (unit == WeightUnit.LB) value / KG_TO_LB else value
+
+  fun speedUnitLabel(unit: DistanceUnit): String =
+    if (unit == DistanceUnit.MI) "mph" else "km/h"
+
   fun computeCumulativeProgress(
     sessions: List<WorkoutSession>,
     nowEpochMs: Long = System.currentTimeMillis(),
@@ -98,6 +116,7 @@ object ProgressCalculator {
         SessionPulsePoint(
           activityType = s.activityType,
           durationMinutes = (s.durationSeconds.coerceAtLeast(1L) / 60f),
+          durationSeconds = s.durationSeconds.coerceAtLeast(0L),
         )
       }
 
@@ -194,6 +213,10 @@ object ProgressCalculator {
       resistanceSessions = liftCount,
       mobilitySessions = mobilityCount,
       totalMovementMinutes = (totalMovementSec / 60L).toInt(),
+      walkSeconds = walkSec,
+      resistanceSeconds = liftSec,
+      mobilitySeconds = mobilitySec,
+      totalMovementSeconds = totalMovementSec,
     )
   }
 
@@ -253,7 +276,19 @@ object ProgressCalculator {
 
     val unitText = if (goal.metric == GoalMetric.WALK_DISTANCE_KM) distanceUnit.symbol else goal.metric.unitLabel
     val valueFormatted = formatMetricValue(rawValue, goal.metric)
-    val refDenominator = (goal.maxTarget ?: goal.minTarget ?: 0.0).coerceAtLeast(0.0)
+    val convertedMin = goal.minTarget?.let {
+      if (goal.metric == GoalMetric.WALK_DISTANCE_KM) kmToUnit(it, distanceUnit) else it
+    }
+    val convertedMax = goal.maxTarget?.let {
+      if (goal.metric == GoalMetric.WALK_DISTANCE_KM) kmToUnit(it, distanceUnit) else it
+    }
+    val (normMin, normMax) = if (convertedMin != null && convertedMax != null && convertedMin > convertedMax) {
+      convertedMax to convertedMin
+    } else {
+      convertedMin to convertedMax
+    }
+
+    val refDenominator = (normMax ?: normMin ?: 0.0).coerceAtLeast(0.0)
     val fraction = if (refDenominator > 0.0) {
       (rawValue / refDenominator).toFloat().coerceIn(0f, 1f)
     } else if (rawValue > 0.0) {
@@ -263,12 +298,12 @@ object ProgressCalculator {
     }
 
     val rangeDescription = when {
-      goal.minTarget != null && goal.maxTarget != null && goal.maxTarget > goal.minTarget ->
-        "reference range ${formatMetricValue(goal.minTarget, goal.metric)}–${formatMetricValue(goal.maxTarget, goal.metric)} $unitText"
-      goal.minTarget != null ->
-        "reference around ${formatMetricValue(goal.minTarget, goal.metric)} $unitText"
-      goal.maxTarget != null ->
-        "reference up to ${formatMetricValue(goal.maxTarget, goal.metric)} $unitText"
+      normMin != null && normMax != null && normMax > normMin ->
+        "reference range ${formatMetricValue(normMin, goal.metric)}–${formatMetricValue(normMax, goal.metric)} $unitText"
+      normMin != null ->
+        "reference around ${formatMetricValue(normMin, goal.metric)} $unitText"
+      normMax != null ->
+        "reference up to ${formatMetricValue(normMax, goal.metric)} $unitText"
       else ->
         "open reference"
     }
@@ -305,6 +340,18 @@ object ProgressCalculator {
       mins > 0 -> String.format(Locale.US, "%dm %02ds", mins, secs)
       else -> "${secs}s"
     }
+  }
+
+  /**
+   * Compact chart duration readout that honours sub-minute sessions (e.g. "40s" instead of "0m").
+   */
+  fun formatCompactChartDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    if (safe == 0L) return "0m"
+    if (safe < 60L) return "${safe}s"
+    val hrs = safe / 3600
+    val mins = (safe % 3600) / 60
+    return if (hrs > 0) "${hrs}h${mins}m" else "${safe / 60}m"
   }
 
   fun formatClock(seconds: Long): String {

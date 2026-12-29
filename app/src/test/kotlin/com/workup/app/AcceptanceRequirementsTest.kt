@@ -1,10 +1,12 @@
 package com.workup.app
 
+import androidx.lifecycle.viewModelScope
 import com.workup.app.data.DefaultExercises
 import com.workup.app.data.InMemoryWorkupStorage
 import com.workup.app.data.WorkupRepository
 import com.workup.app.domain.ActivityType
 import com.workup.app.domain.AutonomyEngine
+import com.workup.app.domain.DistanceUnit
 import com.workup.app.domain.ExerciseDifficulty
 import com.workup.app.domain.ExerciseLogEntry
 import com.workup.app.domain.FlexibleGoal
@@ -20,11 +22,17 @@ import com.workup.app.domain.ResistanceSplit
 import com.workup.app.domain.WorkoutRoutine
 import com.workup.app.domain.WorkoutSession
 import com.workup.app.domain.WorkupCopy
+import com.workup.app.notifications.GentleNotificationScheduler
 import com.workup.app.ui.WorkupSubScene
 import com.workup.app.ui.WorkupTab
 import com.workup.app.ui.WorkupViewModel
+import com.workup.app.ui.kinetic.allocateRingSegments
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
@@ -566,5 +574,167 @@ class AcceptanceRequirementsTest {
     assertEquals(2, prog.recentPulsePoints.size)
     assertTrue(prog.weeklyBuckets.last().walkMinutes >= 10)
     assertTrue(prog.weeklyBuckets.last().resistanceMinutes >= 3)
+  }
+
+  // Regression test #1: Wall-clock timer catches up accurately across screen lock / Doze / process restart
+  @Test
+  fun liveTimerCatchesUpViaWallClockAcrossScreenLockAndRestart() = runTest(testDispatcher) {
+    val (storage, vm1) = createStack()
+    vm1.startTreadmillSession(fiveMinStarter = false)
+    runCurrent()
+
+    // Simulate phone locked in pocket for 20 minutes without coroutine ticks firing
+    fakeNowMs += 20L * 60_000L
+    vm1.onAppForegrounded()
+    runCurrent()
+
+    val synced = vm1.uiState.value.activeSession!!
+    assertEquals(1200L, synced.elapsedSeconds)
+    assertEquals(1.5, synced.distanceKm, 0.02) // 4.5 km/h * 20 min = 1.5 km
+
+    // Simulate process death (cancels vm1's scope without clearing persisted draft) & relaunch 5 minutes later
+    vm1.viewModelScope.cancel()
+    fakeNowMs += 5L * 60_000L
+    val repo2 = WorkupRepository(storage, clock = { fakeNowMs })
+    val vm2 = WorkupViewModel(repo2, clock = { fakeNowMs })
+    runCurrent()
+    assertEquals(1500L, vm2.uiState.value.activeSession!!.elapsedSeconds)
+    vm2.saveActiveSession()
+    runCurrent()
+    assertEquals(1500L, vm2.uiState.value.snapshot.sessions.first().durationSeconds)
+  }
+
+  // Regression test #2: Changing treadmill speed near the end never inflates earlier slow walking distance
+  @Test
+  fun treadmillSpeedIncreaseDoesNotInflateSavedDistance() = runTest(testDispatcher) {
+    val (_, vm) = createStack()
+    vm.startTreadmillSession(fiveMinStarter = false)
+    vm.updateTreadmillSettings(speedKmh = 3.0)
+    // Walk 30 minutes at 3.0 km/h -> 1.50 km
+    fakeNowMs += 30L * 60_000L
+    // Bump speed to 6.0 km/h for the last 2 minutes -> +0.20 km = 1.70 km actual (NOT 6.0 * 32/60 = 3.20 km!)
+    vm.updateTreadmillSettings(speedKmh = 6.0)
+    fakeNowMs += 2L * 60_000L
+    vm.saveActiveSession()
+    runCurrent()
+
+    val saved = vm.uiState.value.snapshot.sessions.first()
+    assertEquals(1920L, saved.durationSeconds)
+    assertEquals(1.70, saved.treadmillDetails!!.distanceKm, 0.03)
+  }
+
+  // Regression test #4: Miles goal evaluation converts canonical km targets cleanly & normalizes min > max
+  @Test
+  fun milesGoalReferenceConvertsUnitsAndNormalizesInvertedRange() {
+    val walk = WorkoutSession(
+      id = "w_mi",
+      activityType = ActivityType.TREADMILL_WALK,
+      startedAtEpochMs = fakeNowMs - 1_800_000L,
+      endedAtEpochMs = fakeNowMs,
+      durationSeconds = 1800L,
+      treadmillDetails = com.workup.app.domain.TreadmillDetails(speedKmh = 5.0, distanceKm = 5.0),
+    )
+    // Canonical 10 km goal with inverted min/max
+    val goal = FlexibleGoal(
+      id = "g_mi",
+      title = "Distance ref",
+      metric = GoalMetric.WALK_DISTANCE_KM,
+      minTarget = 10.0,
+      maxTarget = 5.0,
+    )
+    val refMi = ProgressCalculator.evaluateGoalReference(
+      goal = goal,
+      sessions = listOf(walk),
+      distanceUnit = DistanceUnit.MI,
+      nowEpochMs = fakeNowMs,
+    )
+    assertTrue(refMi.displaySummary.contains("mi"))
+    assertEquals(0.5f, refMi.gaugeFraction, 0.02f) // 5 km / 10 km == 3.1 mi / 6.2 mi == 0.5
+  }
+
+  // Regression test #5: Notification scheduler rotates across enabled types & schedules next future day
+  @Test
+  fun notificationSchedulerRotatesKindsAndAdvancesToTomorrow() {
+    val settings = NotificationSettings(
+      enabled = true,
+      walkCheckInEnabled = true,
+      mobilityCheckInEnabled = true,
+      quietCheckInEnabled = true,
+      preferredHour = 9,
+      preferredMinute = 0,
+      selectedDaysOfWeek = listOf(1, 2, 3, 4, 5, 6, 7),
+    )
+    val seen = (1..3).map { day ->
+      GentleNotificationScheduler.chooseNotificationKind(settings, LocalDate.of(2026, 6, day))
+    }.toSet()
+    assertEquals(NotificationKind.entries.toSet(), seen)
+
+    val now = ZonedDateTime.of(2026, 6, 1, 9, 0, 0, 0, ZoneId.of("UTC"))
+    val tomorrowSlot = GentleNotificationScheduler.computeNextSlot(settings, now, startTomorrow = true)
+    assertEquals(LocalDate.of(2026, 6, 2), tomorrowSlot.toLocalDate())
+  }
+
+  // Regression tests #7 & #8: Sub-minute sessions stay visible & orbital ring never drops a non-zero modality
+  @Test
+  fun subMinuteSessionsAndRingAllocationStayVisible() {
+    val shortWalk = WorkoutSession(
+      id = "short_40s",
+      activityType = ActivityType.TREADMILL_WALK,
+      startedAtEpochMs = fakeNowMs - 40_000L,
+      endedAtEpochMs = fakeNowMs,
+      durationSeconds = 40L,
+      treadmillDetails = com.workup.app.domain.TreadmillDetails(speedKmh = 4.0, distanceKm = 0.044),
+    )
+    val prog = ProgressCalculator.computeCumulativeProgress(listOf(shortWalk), nowEpochMs = fakeNowMs)
+    assertEquals(40L, prog.weeklyBuckets.last().totalMovementSeconds)
+    assertEquals("40s", ProgressCalculator.formatCompactChartDuration(prog.weeklyBuckets.last().totalMovementSeconds))
+    assertEquals(40L, prog.recentPulsePoints.last().durationSeconds)
+
+    val (w, l, f) = allocateRingSegments(walk = 50, lift = 50, flow = 1, totalSegs = 24)
+    assertEquals(24, w + l + f)
+    assertTrue("Small non-zero modality must keep at least 1 ring segment", f >= 1)
+  }
+
+  // Regression tests #12, #16, #18, #19: JSON import restore, History delete Undo, custom auto-add, rest timer
+  @Test
+  fun jsonImportUndoDeleteCustomAutoAddAndRestTimerWork() = runTest(testDispatcher) {
+    val (_, vm) = createStack()
+    vm.logQuickWalk(durationSeconds = 300L, speedKmh = 4.5, inclinePercent = 1.0, notes = "Backup test")
+    vm.saveGoal(FlexibleGoal("g_imp", "Import Goal", GoalMetric.WALK_SESSIONS, minTarget = 2.0))
+    runCurrent()
+
+    val exported = vm.exportJson()
+
+    // Delete & Undo restores session cleanly
+    val sessionId = vm.uiState.value.snapshot.sessions.first().id
+    vm.deleteSession(sessionId)
+    runCurrent()
+    assertTrue(vm.uiState.value.snapshot.sessions.isEmpty())
+    assertTrue(vm.uiState.value.bannerCanUndoDelete)
+    vm.undoLastDeletedSession()
+    runCurrent()
+    assertEquals(1, vm.uiState.value.snapshot.sessions.size)
+
+    // Wipe then restore from JSON backup
+    vm.deleteAllData()
+    runCurrent()
+    assertTrue(vm.uiState.value.snapshot.sessions.isEmpty())
+    assertTrue(vm.importJson(exported, replaceExisting = false))
+    runCurrent()
+    assertEquals(1, vm.uiState.value.snapshot.sessions.size)
+    assertEquals(1, vm.uiState.value.snapshot.goals.size)
+    assertEquals("Backup test", vm.uiState.value.snapshot.sessions.first().notes)
+
+    // Custom exercise mid-workout auto-adds to active lift + optional rest stopwatch ticks cleanly
+    vm.startResistanceSession(ResistanceSplit.OPEN)
+    vm.addCustomExercise("Landmine Press", listOf(MuscleGroup.SHOULDERS), ExerciseDifficulty.INTERMEDIATE, alsoAddToActiveSession = true)
+    assertEquals("Landmine Press", vm.uiState.value.activeSession!!.exerciseLogs.first().exerciseName)
+    vm.toggleRestTimer()
+    advanceTimeBy(5_500L)
+    runCurrent()
+    assertTrue(vm.uiState.value.restTimerSeconds >= 5L)
+    vm.resetRestTimer()
+    assertEquals(0L, vm.uiState.value.restTimerSeconds)
+    vm.abandonActiveSession(false)
   }
 }

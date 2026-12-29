@@ -14,30 +14,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.workup.app.domain.ActivityType
+import com.workup.app.domain.DistanceUnit
 import com.workup.app.domain.FlexibleGoal
 import com.workup.app.domain.GoalMetric
 import com.workup.app.domain.GoalWindow
+import com.workup.app.domain.ProgressCalculator
 import com.workup.app.ui.WorkupUiState
 import com.workup.app.ui.kinetic.KineticButton
 import com.workup.app.ui.kinetic.KineticButtonStyle
 import com.workup.app.ui.kinetic.KineticChip
 import com.workup.app.ui.kinetic.KineticFlatDivider
 import com.workup.app.ui.kinetic.KineticSectionHeader
+import com.workup.app.ui.kinetic.KineticTextField
 import com.workup.app.ui.kinetic.PhysicalSlab
 import com.workup.app.ui.kinetic.SegmentedGauge
 import com.workup.app.ui.kinetic.SlabDirection
@@ -45,7 +45,8 @@ import com.workup.app.ui.kinetic.SlabVariant
 import com.workup.app.ui.kinetic.SubSceneHeader
 import com.workup.app.ui.kinetic.SubSceneStickyFooter
 import com.workup.app.ui.theme.LocalKineticPalette
-import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -67,7 +68,7 @@ fun GoalsScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(scrollState)
-      .padding(horizontal = 14.dp, vertical = 12.dp),
+      .padding(horizontal = 14.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     KineticSectionHeader(title = "Goals")
@@ -79,8 +80,7 @@ fun GoalsScreen(
       ) {
         Text(
           text = "Goal tracking is off.",
-          fontFamily = WorkupFonts.DelaGothic,
-          fontSize = 18.sp,
+          style = WorkupType.CardTitle,
           color = palette.calmRestFg,
         )
         Spacer(Modifier.height(10.dp))
@@ -98,6 +98,7 @@ fun GoalsScreen(
       direction = SlabDirection.LEFT,
       staggerIndex = 0,
       variant = SlabVariant.MINT,
+      contentPadding = 12.dp,
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -128,10 +129,8 @@ fun GoalsScreen(
         variant = SlabVariant.WHITE,
       ) {
         Text(
-          text = "No goals set.",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.Bold,
-          fontSize = 14.5.sp,
+          text = "No goals set. Add a flexible reference anytime — or leave this empty.",
+          style = WorkupType.Body,
           color = palette.ink,
         )
       }
@@ -150,31 +149,26 @@ fun GoalsScreen(
           ) {
             Text(
               text = goal.title,
-              fontFamily = WorkupFonts.DelaGothic,
-              fontSize = 16.sp,
+              style = WorkupType.CardTitle,
               color = palette.ink,
               modifier = Modifier.weight(1f),
             )
             Text(
               text = goal.window.label.uppercase(),
-              fontFamily = WorkupFonts.JetBrainsMono,
-              fontWeight = FontWeight.Bold,
-              fontSize = 10.sp,
+              style = WorkupType.DataLabel,
               color = palette.ink2,
             )
           }
           Spacer(Modifier.height(6.dp))
           Text(
             text = ref.displaySummary,
-            fontFamily = WorkupFonts.JetBrainsMono,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.5.sp,
+            style = WorkupType.Detail,
             color = palette.ink,
           )
-          Spacer(Modifier.height(6.dp))
+          Spacer(Modifier.height(8.dp))
           SegmentedGauge(
             fraction = ref.gaugeFraction,
-            height = 12.dp,
+            height = 14.dp,
             altTone = goal.paused,
           )
           Spacer(Modifier.height(10.dp))
@@ -202,29 +196,47 @@ fun GoalsScreen(
 }
 
 /**
- * Dedicated Flexible Goal Creator / Editor scene with pinned Save footer.
+ * Dedicated Flexible Goal Creator / Editor scene with rotation-safe inputs,
+ * DistanceUnit conversion for walking distance, and sharp 2000s KineticTextFields.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoalEditorScene(
   initial: FlexibleGoal?,
+  distanceUnit: DistanceUnit,
   onSave: (FlexibleGoal) -> Unit,
   onBack: () -> Unit,
 ) {
-  var title by remember(initial?.id) { mutableStateOf(initial?.title ?: "Weekly movement") }
-  var metric by remember(initial?.id) { mutableStateOf(initial?.metric ?: GoalMetric.ANY_MOVEMENT_MINUTES) }
-  var window by remember(initial?.id) { mutableStateOf(initial?.window ?: GoalWindow.WEEKLY) }
-  var minText by remember(initial?.id) { mutableStateOf(initial?.minTarget?.toString() ?: "20") }
-  var maxText by remember(initial?.id) { mutableStateOf(initial?.maxTarget?.toString() ?: "60") }
-  var allowed by remember(initial?.id) {
+  fun formatInitialTarget(raw: Double?, m: GoalMetric): String {
+    if (raw == null) return ""
+    val display = if (m == GoalMetric.WALK_DISTANCE_KM) ProgressCalculator.kmToUnit(raw, distanceUnit) else raw
+    return if (display % 1.0 == 0.0) display.toInt().toString() else String.format(Locale.US, "%.1f", display)
+  }
+
+  val startMetric = initial?.metric ?: GoalMetric.ANY_MOVEMENT_MINUTES
+  var title by rememberSaveable(initial?.id) { mutableStateOf(initial?.title ?: "Weekly movement") }
+  var metricName by rememberSaveable(initial?.id) { mutableStateOf(startMetric.name) }
+  var windowName by rememberSaveable(initial?.id) { mutableStateOf((initial?.window ?: GoalWindow.WEEKLY).name) }
+  var minText by rememberSaveable(initial?.id) {
+    mutableStateOf(if (initial != null) formatInitialTarget(initial.minTarget, startMetric) else "20")
+  }
+  var maxText by rememberSaveable(initial?.id) {
+    mutableStateOf(if (initial != null) formatInitialTarget(initial.maxTarget, startMetric) else "60")
+  }
+  var allowedNames by rememberSaveable(initial?.id) {
     mutableStateOf(
-      initial?.allowedActivities?.toSet() ?: setOf(
+      (initial?.allowedActivities ?: listOf(
         ActivityType.TREADMILL_WALK,
         ActivityType.WEIGHT_TRAINING,
         ActivityType.MOBILITY_STRETCHING,
-      ),
+      )).map { it.name },
     )
   }
+
+  val metric = GoalMetric.valueOf(metricName)
+  val window = GoalWindow.valueOf(windowName)
+  val allowed = allowedNames.map { ActivityType.valueOf(it) }.toSet()
+  val unitDisplay = if (metric == GoalMetric.WALK_DISTANCE_KM) distanceUnit.symbol else metric.unitLabel
 
   Column(
     modifier = Modifier
@@ -249,51 +261,65 @@ fun GoalEditorScene(
         variant = SlabVariant.WHITE,
         contentPadding = 12.dp,
       ) {
-        OutlinedTextField(
+        KineticTextField(
           value = title,
           onValueChange = { title = it },
-          label = { Text("Name") },
-          singleLine = true,
+          label = "Goal name",
+          placeholder = "e.g. Easy weekly walks",
           modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(
+          KineticTextField(
             value = minText,
             onValueChange = { minText = it },
-            label = { Text("Min (${metric.unitLabel})") },
-            singleLine = true,
+            label = "Min ($unitDisplay)",
+            placeholder = "Optional",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
           )
-          OutlinedTextField(
+          KineticTextField(
             value = maxText,
             onValueChange = { maxText = it },
-            label = { Text("Max (${metric.unitLabel})") },
-            singleLine = true,
+            label = "Max ($unitDisplay)",
+            placeholder = "Optional",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
           )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         KineticFlatDivider()
         Spacer(Modifier.height(10.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           GoalMetric.entries.forEach { m ->
-            KineticChip(label = m.label, selected = metric == m, onClick = { metric = m })
+            KineticChip(
+              label = m.label,
+              selected = metric == m,
+              onClick = {
+                if (m != metric) {
+                  val oldUnit = metric.unitLabel
+                  metricName = m.name
+                  // Avoid carrying nonsensical numbers across incompatible units (e.g. 60 min -> 60 sessions)
+                  if (oldUnit != m.unitLabel) {
+                    minText = ""
+                    maxText = ""
+                  }
+                }
+              },
+            )
           }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         KineticFlatDivider()
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           GoalWindow.entries.forEach { w ->
-            KineticChip(label = w.label, selected = window == w, onClick = { window = w })
+            KineticChip(label = w.label, selected = window == w, onClick = { windowName = w.name })
           }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         KineticFlatDivider()
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           listOf(
             ActivityType.TREADMILL_WALK,
@@ -305,7 +331,7 @@ fun GoalEditorScene(
               selected = act in allowed,
               onClick = {
                 val next = if (act in allowed) allowed - act else allowed + act
-                if (next.isNotEmpty()) allowed = next
+                if (next.isNotEmpty()) allowedNames = next.map { it.name }
               },
             )
           }
@@ -319,14 +345,27 @@ fun GoalEditorScene(
         style = KineticButtonStyle.PRIMARY,
         enabled = title.isNotBlank(),
         onClick = {
+          val rawMin = minText.toDoubleOrNull()?.coerceAtLeast(0.0)
+          val rawMax = maxText.toDoubleOrNull()?.coerceAtLeast(0.0)
+          val storedMin = rawMin?.let {
+            if (metric == GoalMetric.WALK_DISTANCE_KM) ProgressCalculator.unitToKm(it, distanceUnit) else it
+          }
+          val storedMax = rawMax?.let {
+            if (metric == GoalMetric.WALK_DISTANCE_KM) ProgressCalculator.unitToKm(it, distanceUnit) else it
+          }
+          val (finalMin, finalMax) = if (storedMin != null && storedMax != null && storedMin > storedMax) {
+            storedMax to storedMin
+          } else {
+            storedMin to storedMax
+          }
           onSave(
             FlexibleGoal(
               id = initial?.id ?: "goal_${UUID.randomUUID()}",
               title = title.trim(),
               metric = metric,
               allowedActivities = allowed.toList(),
-              minTarget = minText.toDoubleOrNull()?.coerceAtLeast(0.0),
-              maxTarget = maxText.toDoubleOrNull()?.coerceAtLeast(0.0),
+              minTarget = finalMin,
+              maxTarget = finalMax,
               window = window,
               paused = initial?.paused ?: false,
               createdAtEpochMs = initial?.createdAtEpochMs ?: System.currentTimeMillis(),

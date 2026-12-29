@@ -2,6 +2,7 @@ package com.workup.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.workup.app.domain.ActivityType
@@ -52,6 +53,7 @@ import com.workup.app.ui.kinetic.SubSceneHeader
 import com.workup.app.ui.kinetic.TelemetryPulseScope
 import com.workup.app.ui.theme.LocalKineticPalette
 import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -65,8 +67,8 @@ private enum class LogVizMode(val label: String) {
 
 /**
  * 2000s Telemetry Cockpit Progress hub.
- * Packs concentric orbital ring, stepped LED meters, and a 3-mode visual switchboard
- * (EQ Bars / Muscle Radar / Pulse Wave) into one compact, zero-scroll overview.
+ * Tight vertical rhythm keeps all 3 directory rows completely unclipped above the dock,
+ * with every label >= 12sp and zero idle GPU churn.
  */
 @Composable
 fun ProgressScreen(
@@ -89,20 +91,20 @@ fun ProgressScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(scrollState)
-      .padding(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     KineticSectionHeader(
       title = "Progress",
       trailingText = "${state.snapshot.sessions.size} SAVED",
     )
 
-    // 1. 2000s Orbital Telemetry Cockpit (replaces plain number grid)
+    // 1. 2000s Orbital Telemetry Cockpit
     PhysicalSlab(
       direction = SlabDirection.LEFT,
       staggerIndex = 0,
       variant = SlabVariant.INK,
-      contentPadding = 12.dp,
+      contentPadding = 10.dp,
     ) {
       OrbitalTelemetryDeck(
         progress = prog,
@@ -117,14 +119,14 @@ fun ProgressScreen(
         direction = SlabDirection.RIGHT,
         staggerIndex = 1,
         variant = SlabVariant.WHITE,
-        contentPadding = 12.dp,
+        contentPadding = 10.dp,
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             LogVizMode.entries.forEach { mode ->
               KineticChip(
                 label = mode.label,
@@ -144,7 +146,7 @@ fun ProgressScreen(
           }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         when (vizMode) {
           LogVizMode.EQ -> {
@@ -160,9 +162,7 @@ fun ProgressScreen(
               }
               Text(
                 text = compText,
-                fontFamily = WorkupFonts.JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.5.sp,
+                style = WorkupType.Detail,
                 color = palette.ink2,
               )
             }
@@ -216,7 +216,8 @@ fun ProgressScreen(
 }
 
 /**
- * Dedicated Session History scene with activity filters and LazyColumn.
+ * Dedicated Session History scene with activity filters, tap-to-expand session details,
+ * and non-destructive Undo delete via the status banner.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -228,6 +229,7 @@ fun HistoryScene(
   val palette = LocalKineticPalette.current
   val prefs = state.snapshot.preferences
   var filter by remember { mutableStateOf<ActivityType?>(null) }
+  var expandedId by remember { mutableStateOf<String?>(null) }
 
   val filtered = remember(state.snapshot.sessions, filter) {
     if (filter == null) state.snapshot.sessions
@@ -246,9 +248,7 @@ fun HistoryScene(
       trailingContent = {
         Text(
           text = "${filtered.size} SAVED",
-          fontFamily = WorkupFonts.JetBrainsMono,
-          fontWeight = FontWeight.Bold,
-          fontSize = 11.5.sp,
+          style = WorkupType.DataLabel,
           color = palette.ink2,
         )
       },
@@ -272,9 +272,7 @@ fun HistoryScene(
       ) {
         Text(
           text = "No saved sessions yet.",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 14.5.sp,
+          style = WorkupType.Body,
           color = palette.ink2,
         )
       }
@@ -292,6 +290,10 @@ fun HistoryScene(
             session = session,
             distanceUnit = prefs.distanceUnit,
             weightUnit = prefs.weightUnit,
+            expanded = expandedId == session.id,
+            onToggleExpand = {
+              expandedId = if (expandedId == session.id) null else session.id
+            },
             onDelete = { onDeleteSession(session.id) },
             modifier = Modifier.padding(horizontal = 12.dp),
           )
@@ -330,9 +332,7 @@ fun RecordsScene(
       ) {
         Text(
           text = "No records yet. Saved walks and lifts appear here automatically.",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 14.5.sp,
+          style = WorkupType.Body,
           color = palette.ink2,
         )
       }
@@ -345,30 +345,27 @@ fun RecordsScene(
         ) {
           Text(
             text = "Walking",
-            fontFamily = WorkupFonts.DelaGothic,
-            fontSize = 16.sp,
+            style = WorkupType.CardTitle,
             color = palette.ink,
           )
-          Spacer(Modifier.height(8.dp))
+          Spacer(Modifier.height(10.dp))
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
-            Column {
-              Text("LONGEST", fontFamily = WorkupFonts.JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = palette.ink2)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text("LONGEST", style = WorkupType.DataLabel, color = palette.ink2)
               Text(
                 text = ProgressCalculator.formatDuration(prs.longestWalkSeconds),
-                fontFamily = WorkupFonts.Anton,
-                fontSize = 24.sp,
+                style = WorkupType.DataMetric,
                 color = palette.ink,
               )
             }
-            Column {
-              Text("FARTHEST", fontFamily = WorkupFonts.JetBrainsMono, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = palette.ink2)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text("FARTHEST", style = WorkupType.DataLabel, color = palette.ink2)
               Text(
                 text = ProgressCalculator.formatDistance(prs.farthestWalkKm, prefs.distanceUnit),
-                fontFamily = WorkupFonts.Anton,
-                fontSize = 24.sp,
+                style = WorkupType.DataMetric,
                 color = palette.ink,
               )
             }
@@ -389,23 +386,19 @@ fun RecordsScene(
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
                 text = exName,
-                fontFamily = WorkupFonts.InterTight,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.5.sp,
+                style = WorkupType.RowTitle,
                 color = palette.ink,
                 modifier = Modifier.weight(1f),
               )
               Text(
                 text = "${ProgressCalculator.formatWeight(maxKg, prefs.weightUnit)}  •  ${mostReps}r",
-                fontFamily = WorkupFonts.JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.5.sp,
+                style = WorkupType.DataValue,
                 color = palette.ink2,
               )
             }
@@ -421,6 +414,8 @@ private fun SessionHistoryRow(
   session: WorkoutSession,
   distanceUnit: DistanceUnit,
   weightUnit: WeightUnit,
+  expanded: Boolean,
+  onToggleExpand: () -> Unit,
   onDelete: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -431,7 +426,7 @@ private fun SessionHistoryRow(
       .format(DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US))
   }
 
-  val detailLine = when (session.activityType) {
+  val headline = when (session.activityType) {
     ActivityType.TREADMILL_WALK -> {
       val td = session.treadmillDetails
       val dur = ProgressCalculator.formatDuration(session.durationSeconds)
@@ -447,62 +442,126 @@ private fun SessionHistoryRow(
       }"
     }
     ActivityType.MOBILITY_STRETCHING -> ProgressCalculator.formatDuration(session.durationSeconds)
-    ActivityType.REST -> "Rest"
+    ActivityType.REST -> "Rest day"
   }
 
-  Row(
+  Column(
     modifier = modifier
       .fillMaxWidth()
-      .padding(vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+      .clickable(onClick = onToggleExpand)
+      .padding(vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Box(
-      modifier = Modifier
-        .background(palette.bandBg)
-        .padding(horizontal = 7.dp, vertical = 4.dp),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Text(
-        text = session.activityType.shortCode,
-        fontFamily = WorkupFonts.Anton,
-        fontSize = 12.sp,
-        color = palette.inkHighlight,
-      )
-    }
-    Column(modifier = Modifier.weight(1f)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+      Box(
+        modifier = Modifier
+          .background(palette.bandBg)
+          .padding(horizontal = 8.dp, vertical = 5.dp),
       ) {
         Text(
-          text = detailLine,
-          fontFamily = WorkupFonts.JetBrainsMono,
-          fontWeight = FontWeight.Bold,
-          fontSize = 12.sp,
-          color = palette.ink,
-        )
-        Text(
-          text = dateStr,
-          fontFamily = WorkupFonts.JetBrainsMono,
-          fontWeight = FontWeight.Bold,
-          fontSize = 10.5.sp,
-          color = palette.ink2,
+          text = session.activityType.shortCode,
+          fontFamily = WorkupFonts.Anton,
+          fontSize = 13.sp,
+          color = palette.inkHighlight,
         )
       }
-      if (session.notes.isNotBlank()) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
         Text(
-          text = session.notes,
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 12.5.sp,
-          color = palette.ink2,
+          text = headline,
+          style = WorkupType.DataValue,
+          color = palette.ink,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
+        Text(
+          text = dateStr + if (expanded) " • Tap to hide" else " • Tap for details",
+          style = WorkupType.Detail,
+          color = palette.ink2,
+          maxLines = 1,
+        )
+      }
+      KineticButton(
+        text = "×",
+        style = KineticButtonStyle.SUBTLE,
+        contentDescription = "Delete session from $dateStr",
+        onClick = onDelete,
+      )
+    }
+
+    if (expanded) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(palette.panelElevated)
+          .border(1.2.dp, palette.border)
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+      ) {
+        session.treadmillDetails?.let { td ->
+          Text(
+            text = "Speed ${ProgressCalculator.formatSpeed(td.speedKmh, distanceUnit)} • Incline ${
+              String.format(Locale.US, "%.1f%%", td.inclinePercent)
+            } • ${td.intensity.label}",
+            style = WorkupType.Detail,
+            color = palette.ink,
+          )
+        }
+        session.resistanceDetails?.let { rd ->
+          val header = rd.routineName ?: rd.split.label
+          Text(
+            text = header,
+            style = WorkupType.RowTitle,
+            color = palette.ink,
+          )
+          if (rd.exercises.isEmpty()) {
+            Text(
+              text = "Open session (no individual sets logged).",
+              style = WorkupType.Detail,
+              color = palette.ink2,
+            )
+          } else {
+            rd.exercises.forEach { ex ->
+              val setSummary = ex.sets.joinToString(", ") { s ->
+                "${ProgressCalculator.formatWeight(s.weightKg, weightUnit)}×${s.reps}"
+              }
+              Text(
+                text = "${ex.exerciseName}: $setSummary",
+                style = WorkupType.Detail,
+                color = palette.ink,
+              )
+            }
+          }
+        }
+        session.mobilityDetails?.let { md ->
+          val areas = md.focusAreas.ifEmpty { listOf("General mobility") }.joinToString(", ")
+          Text(
+            text = "Focus: $areas",
+            style = WorkupType.Detail,
+            color = palette.ink,
+          )
+        }
+        if (session.stoppedForDiscomfort) {
+          Text(
+            text = "Stopped early to check in and take care of your body.",
+            style = WorkupType.Detail,
+            color = palette.ink2,
+          )
+        }
+        if (session.notes.isNotBlank()) {
+          Text(
+            text = "Note: ${session.notes}",
+            style = WorkupType.Detail,
+            color = palette.ink,
+          )
+        }
       }
     }
-    KineticButton(
-      text = "×",
-      style = KineticButtonStyle.SUBTLE,
-      onClick = onDelete,
-    )
   }
 }

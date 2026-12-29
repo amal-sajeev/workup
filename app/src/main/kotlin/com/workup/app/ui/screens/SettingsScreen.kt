@@ -1,6 +1,7 @@
 package com.workup.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,9 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.workup.app.domain.AppThemeStyle
 import com.workup.app.domain.DistanceUnit
 import com.workup.app.domain.NotificationSettings
@@ -43,7 +42,7 @@ import com.workup.app.ui.kinetic.SlabDirection
 import com.workup.app.ui.kinetic.SlabVariant
 import com.workup.app.ui.kinetic.SubSceneHeader
 import com.workup.app.ui.theme.LocalKineticPalette
-import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
 import java.util.Locale
 
 /**
@@ -85,7 +84,7 @@ fun SettingsScreen(
     modifier = Modifier
       .fillMaxSize()
       .verticalScroll(rememberScrollState())
-      .padding(horizontal = 14.dp, vertical = 12.dp),
+      .padding(horizontal = 14.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     KineticSectionHeader(title = "Setup")
@@ -95,6 +94,7 @@ fun SettingsScreen(
       direction = SlabDirection.LEFT,
       staggerIndex = 0,
       variant = SlabVariant.MINT,
+      contentPadding = 12.dp,
     ) {
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -125,9 +125,7 @@ fun SettingsScreen(
       ) {
         Text(
           text = "Units",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.ExtraBold,
-          fontSize = 14.5.sp,
+          style = WorkupType.RowTitle,
           color = palette.ink,
         )
         FlowRow(
@@ -178,7 +176,7 @@ fun SettingsScreen(
       KineticFlatDivider()
       KineticNavRow(
         title = "Local data & privacy",
-        detail = "Export JSON / CSV • Delete all",
+        detail = "Backup, restore, export CSV, or wipe",
         cta = "OPEN",
         ctaStyle = KineticButtonStyle.SUBTLE,
         ctaTestTag = "open_privacy_button",
@@ -296,21 +294,23 @@ fun NotificationsScene(
         ) {
           Text(
             text = String.format(Locale.US, "%02d:%02d", notif.preferredHour, notif.preferredMinute),
-            fontFamily = WorkupFonts.Anton,
-            fontSize = 24.sp,
+            style = WorkupType.DataDisplay,
             color = palette.ink,
           )
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             KineticButton(
               text = "−1h",
+              contentDescription = "Subtract one hour",
               onClick = { onUpdateNotifications { it.copy(preferredHour = (it.preferredHour + 23) % 24) } },
             )
             KineticButton(
               text = "+1h",
+              contentDescription = "Add one hour",
               onClick = { onUpdateNotifications { it.copy(preferredHour = (it.preferredHour + 1) % 24) } },
             )
             KineticButton(
               text = "+15m",
+              contentDescription = "Add fifteen minutes",
               onClick = { onUpdateNotifications { it.copy(preferredMinute = (it.preferredMinute + 15) % 60) } },
             )
           }
@@ -339,11 +339,12 @@ fun NotificationsScene(
 }
 
 /**
- * Dedicated Local Data & Privacy sub-scene (fits on 1 screen).
+ * Dedicated Local Data & Privacy sub-scene with JSON Export, JSON Import/Restore, CSV Export, and Local Wipe.
  */
 @Composable
 fun PrivacyDataScene(
   onExportJson: () -> Unit,
+  onImportJson: () -> Unit,
   onExportCsv: () -> Unit,
   onDeleteAllData: () -> Unit,
   onBack: () -> Unit,
@@ -366,10 +367,8 @@ fun PrivacyDataScene(
       variant = SlabVariant.WHITE,
     ) {
       Text(
-        text = "Stored only on this device. No account, no cloud sync.",
-        fontFamily = WorkupFonts.InterTight,
-        fontWeight = FontWeight.Bold,
-        fontSize = 13.5.sp,
+        text = "Stored only on this device. No account, no cloud sync, no internet permission.",
+        style = WorkupType.Body,
         color = palette.ink2,
       )
       Spacer(Modifier.height(12.dp))
@@ -381,11 +380,23 @@ fun PrivacyDataScene(
           modifier = Modifier.weight(1f),
         )
         KineticButton(
-          text = "EXPORT CSV",
-          onClick = onExportCsv,
-          modifier = Modifier.weight(1f),
+          text = "IMPORT JSON",
+          style = KineticButtonStyle.DEFAULT,
+          onClick = onImportJson,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("import_json_button"),
         )
       }
+      Spacer(Modifier.height(8.dp))
+      KineticButton(
+        text = "EXPORT CSV LOG",
+        style = KineticButtonStyle.DEFAULT,
+        onClick = onExportCsv,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Spacer(Modifier.height(14.dp))
+      KineticFlatDivider()
       Spacer(Modifier.height(12.dp))
 
       if (!confirmWipe) {
@@ -400,14 +411,13 @@ fun PrivacyDataScene(
           modifier = Modifier
             .fillMaxWidth()
             .background(palette.panelElevated)
-            .padding(10.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+            .border(1.5.dp, palette.border)
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Text(
             text = "Permanently deletes all local sessions, goals, routines, and settings.",
-            fontFamily = WorkupFonts.InterTight,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
+            style = WorkupType.Body,
             color = palette.ink,
           )
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -443,17 +453,17 @@ private fun ToggleSettingRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 2.dp),
+      .padding(vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Text(
       text = title,
-      fontFamily = WorkupFonts.InterTight,
-      fontWeight = FontWeight.ExtraBold,
-      fontSize = 14.5.sp,
+      style = WorkupType.RowTitle,
       color = palette.ink,
-      modifier = Modifier.weight(1f),
+      modifier = Modifier
+        .weight(1f)
+        .padding(end = 10.dp),
     )
     Switch(
       checked = checked,

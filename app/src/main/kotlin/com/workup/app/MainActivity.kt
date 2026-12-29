@@ -16,8 +16,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -30,13 +28,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,14 +51,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.workup.app.data.SqliteWorkupStorage
-import com.workup.app.data.WorkupRepository
 import com.workup.app.domain.TreadmillIntensity
 import com.workup.app.ui.WorkupSubScene
 import com.workup.app.ui.WorkupTab
@@ -89,6 +94,7 @@ import com.workup.app.ui.theme.LocalAnimationsEnabled
 import com.workup.app.ui.theme.LocalKineticPalette
 import com.workup.app.ui.theme.WorkupFonts
 import com.workup.app.ui.theme.WorkupTheme
+import com.workup.app.ui.theme.WorkupType
 
 private sealed interface MainStageKey {
   val depth: Int
@@ -103,9 +109,9 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
-    val storage = SqliteWorkupStorage(applicationContext)
-    val repository = WorkupRepository(storage)
-    val vmFactory = WorkupViewModel.Factory(applicationContext, repository)
+    // Reuse process-scoped repository so config changes never leak SQLiteOpenHelper instances
+    val app = application as WorkupApplication
+    val vmFactory = WorkupViewModel.Factory(applicationContext, app.repository)
 
     setContent {
       val vm: WorkupViewModel = viewModel(factory = vmFactory)
@@ -123,10 +129,22 @@ fun WorkupAppRoot(
   onCloseApp: () -> Unit = {},
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val state by viewModel.uiState.collectAsState()
   val prefs = state.snapshot.preferences
 
-  // SAF exporters (local-only user-owned files)
+  // Catch up wall-clock live timer & midnight-crossing date buckets immediately on foreground
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.onAppForegrounded()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // SAF exporters & importer (100% local user-owned files)
   val jsonExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/json"),
   ) { uri ->
@@ -139,6 +157,21 @@ fun WorkupAppRoot(
         viewModel.showStatusBanner("Exported JSON backup.")
       }.onFailure {
         viewModel.showStatusBanner("Could not write export file.")
+      }
+    }
+  }
+
+  val jsonImportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val raw = runCatching {
+        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+      }.getOrNull()
+      if (raw != null) {
+        viewModel.importJson(raw, replaceExisting = false)
+      } else {
+        viewModel.showStatusBanner("Could not read that backup file.")
       }
     }
   }
@@ -218,6 +251,7 @@ fun WorkupAppRoot(
       viewModel = viewModel,
       onCloseApp = onCloseApp,
       onExportJson = { jsonExportLauncher.launch("workup-backup.json") },
+      onImportJson = { jsonImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
       onExportCsv = { csvExportLauncher.launch("workup-sessions.csv") },
       onRequestNotificationToggle = onRequestNotificationToggle,
       onOpenTutorial = onOpenTutorial,
@@ -231,6 +265,7 @@ private fun WorkupAppShell(
   viewModel: WorkupViewModel,
   onCloseApp: () -> Unit,
   onExportJson: () -> Unit,
+  onImportJson: () -> Unit,
   onExportCsv: () -> Unit,
   onRequestNotificationToggle: (Boolean) -> Unit,
   onOpenTutorial: (String) -> Unit,
@@ -299,7 +334,7 @@ private fun WorkupAppShell(
   }
 
   Box(modifier = Modifier.fillMaxSize()) {
-    // 2000s dot-grid, orbiting rings & giant echo background stage
+    // Cached 2000s dot-grid stage (0fps idle GPU cost)
     KineticStageBackdrop(echoWord = echoWord)
 
     Column(
@@ -307,26 +342,30 @@ private fun WorkupAppShell(
         .fillMaxSize()
         .statusBarsPadding()
         .navigationBarsPadding(),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      // 2000s Kinetic Top Bar (brand lockup + quick Theme & Motion pills)
+      // 2000s Kinetic Top Bar (brand lockup + accessible Theme & Motion pills)
       KineticTopBar(
         themeLabel = prefs.themeStyle.shortLabel,
+        themeFullLabel = prefs.themeStyle.label,
         animationsEnabled = prefs.animationsEnabled,
         onCycleTheme = { viewModel.cycleThemeStyle() },
         onToggleAnimations = { viewModel.setAnimationsEnabled(!prefs.animationsEnabled) },
       )
 
-      // Calm Non-Blocking Status Banner
+      // Calm Non-Blocking Status Banner (with 1-tap UNDO when a session was deleted)
       var cachedBannerText by remember { mutableStateOf("") }
+      var cachedCanUndo by remember { mutableStateOf(false) }
       if (state.statusBanner != null) {
         cachedBannerText = state.statusBanner
+        cachedCanUndo = state.bannerCanUndoDelete
       }
       AnimatedVisibility(
         visible = state.statusBanner != null,
         enter = if (animationsEnabled) {
           slideInVertically(
             initialOffsetY = { -it },
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 500f),
           )
         } else {
           fadeIn(tween(0))
@@ -334,7 +373,7 @@ private fun WorkupAppShell(
         exit = if (animationsEnabled) {
           slideOutVertically(
             targetOffsetY = { -it },
-            animationSpec = tween(220),
+            animationSpec = tween(180),
           )
         } else {
           fadeOut(tween(0))
@@ -346,223 +385,257 @@ private fun WorkupAppShell(
             .background(palette.plateMint)
             .border(1.5.dp, palette.border)
             .clickable { viewModel.dismissStatusBanner() }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Text(
             text = cachedBannerText,
-            fontFamily = WorkupFonts.InterTight,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.5.sp,
+            style = WorkupType.Detail.copy(fontWeight = FontWeight.Bold),
             color = palette.ink,
             modifier = Modifier.weight(1f),
           )
+          if (cachedCanUndo) {
+            Box(
+              modifier = Modifier
+                .background(palette.primaryBtnBg)
+                .border(1.5.dp, palette.border)
+                .clickable(role = Role.Button) { viewModel.undoLastDeletedSession() }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = "UNDO",
+                style = WorkupType.Button.copy(fontSize = 13.sp),
+                color = palette.primaryBtnFg,
+              )
+            }
+          }
           Text(
             text = "OK",
-            fontFamily = WorkupFonts.Anton,
-            fontSize = 12.sp,
+            style = WorkupType.Button.copy(fontSize = 13.sp),
             color = palette.accentDeep,
-            modifier = Modifier.padding(start = 10.dp),
           )
         }
       }
 
-      // Main Stage Content (Active Session OR Tab/Sub-Scene Animated Stage)
-      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        val activeDraft = state.activeSession
-        if (activeDraft != null) {
-          ActiveSessionScreen(
-            state = state,
-            draft = activeDraft,
-            onTogglePaused = { viewModel.toggleSessionPaused() },
-            onToggleMinimalTracking = { viewModel.toggleSessionMinimalTracking() },
-            onUpdateTreadmill = { s, i, p, d -> viewModel.updateTreadmillSettings(s, i, p, d) },
-            onContinueAfterFiveMin = { viewModel.continueAfterFiveMinCue() },
-            onAddExercise = { viewModel.addExerciseToActiveSession(it) },
-            onCreateCustomExercise = { name, muscles, diff -> viewModel.addCustomExercise(name, muscles, diff) },
-            onOpenTutorial = onOpenTutorial,
-            onRemoveExercise = { viewModel.removeExerciseFromActiveSession(it) },
-            onAddSet = { viewModel.addSetToActiveExercise(it) },
-            onUpdateSet = { ex, set, reps, wt -> viewModel.updateActiveSet(ex, set, reps, wt) },
-            onRemoveSet = { ex, set -> viewModel.removeSetFromActiveExercise(ex, set) },
-            onToggleMobilityArea = { viewModel.toggleMobilityAreaInActiveSession(it) },
-            onUpdateNotes = { viewModel.updateActiveSessionNotes(it) },
-            onOpenSafetyCheck = { viewModel.openSafetyCheck() },
-            onDismissSafetyCheck = { viewModel.dismissSafetySheet() },
-            onSaveSession = { discomfort -> viewModel.saveActiveSession(discomfort) },
-            onAbandonSession = { toRest -> viewModel.abandonActiveSession(toRest) },
-          )
-        } else {
-          AnimatedContent(
-            targetState = stageKey,
-            transitionSpec = {
-              if (animationsEnabled) {
-                val target = targetState
-                val initial = initialState
-                val forward = when {
-                  target.depth != initial.depth -> target.depth > initial.depth
-                  target is MainStageKey.Tab && initial is MainStageKey.Tab ->
-                    target.tab.ordinal >= initial.tab.ordinal
-                  else -> true
+      // Main Stage Content (centered max-width 640dp for tablet/landscape readability)
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
+      ) {
+        Box(
+          modifier = Modifier
+            .widthIn(max = 640.dp)
+            .fillMaxSize(),
+        ) {
+          val activeDraft = state.activeSession
+          if (activeDraft != null) {
+            ActiveSessionScreen(
+              state = state,
+              draft = activeDraft,
+              onTogglePaused = { viewModel.toggleSessionPaused() },
+              onToggleMinimalTracking = { viewModel.toggleSessionMinimalTracking() },
+              onToggleRestTimer = { viewModel.toggleRestTimer() },
+              onResetRestTimer = { viewModel.resetRestTimer() },
+              onUpdateTreadmill = { s, i, p, d -> viewModel.updateTreadmillSettings(s, i, p, d) },
+              onContinueAfterFiveMin = { viewModel.continueAfterFiveMinCue() },
+              onAddExercise = { viewModel.addExerciseToActiveSession(it) },
+              onCreateCustomExercise = { name, muscles, diff ->
+                viewModel.addCustomExercise(
+                  name = name,
+                  muscleGroups = muscles,
+                  difficulty = diff,
+                  alsoAddToActiveSession = true,
+                )
+              },
+              onOpenTutorial = onOpenTutorial,
+              onRemoveExercise = { viewModel.removeExerciseFromActiveSession(it) },
+              onAddSet = { viewModel.addSetToActiveExercise(it) },
+              onUpdateSet = { ex, set, reps, wt -> viewModel.updateActiveSet(ex, set, reps, wt) },
+              onRemoveSet = { ex, set -> viewModel.removeSetFromActiveExercise(ex, set) },
+              onToggleMobilityArea = { viewModel.toggleMobilityAreaInActiveSession(it) },
+              onUpdateNotes = { viewModel.updateActiveSessionNotes(it) },
+              onOpenSafetyCheck = { viewModel.openSafetyCheck() },
+              onDismissSafetyCheck = { viewModel.dismissSafetySheet() },
+              onSaveSession = { discomfort -> viewModel.saveActiveSession(discomfort) },
+              onAbandonSession = { toRest -> viewModel.abandonActiveSession(toRest) },
+            )
+          } else {
+            AnimatedContent(
+              targetState = stageKey,
+              transitionSpec = {
+                if (animationsEnabled) {
+                  val target = targetState
+                  val initial = initialState
+                  val forward = when {
+                    target.depth != initial.depth -> target.depth > initial.depth
+                    target is MainStageKey.Tab && initial is MainStageKey.Tab ->
+                      target.tab.ordinal >= initial.tab.ordinal
+                    else -> true
+                  }
+                  val dir = if (forward) 1 else -1
+                  (slideInHorizontally(
+                    initialOffsetX = { dir * (it / 3) },
+                    animationSpec = tween(180),
+                  ) + fadeIn(tween(150))) togetherWith
+                    (slideOutHorizontally(
+                      targetOffsetX = { -dir * (it / 4) },
+                      animationSpec = tween(150),
+                    ) + fadeOut(tween(120)))
+                } else {
+                  fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                 }
-                val dir = if (forward) 1 else -1
-                (slideInHorizontally(
-                  initialOffsetX = { dir * (it / 2) },
-                  animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
-                ) + scaleIn(initialScale = 0.96f, animationSpec = tween(200)) + fadeIn(tween(160))) togetherWith
-                  (slideOutHorizontally(
-                    targetOffsetX = { -dir * (it / 2) },
-                    animationSpec = tween(200),
-                  ) + scaleOut(targetScale = 0.94f, animationSpec = tween(200)) + fadeOut(tween(160)))
-              } else {
-                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-              }
-            },
-            label = "mainStage",
-          ) { key ->
-            when (key) {
-              is MainStageKey.Tab -> when (key.tab) {
-                WorkupTab.HOME -> HomeScreen(
-                  state = state,
-                  onStartOpenWalk = { viewModel.startTreadmillSession(fiveMinStarter = false, intensity = TreadmillIntensity.OPEN) },
-                  onStartFiveMinWalk = { viewModel.startTreadmillSession(fiveMinStarter = true, intensity = TreadmillIntensity.EASY) },
-                  onOpenLogWalk = { viewModel.pushSubScene(WorkupSubScene.LogWalk) },
-                  onOpenWeightStart = { viewModel.pushSubScene(WorkupSubScene.WeightStart) },
-                  onStartResistance = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
-                  onStartMobility = { viewModel.startMobilitySession() },
-                  onChooseRest = { viewModel.chooseRest() },
-                  onChooseDecideLater = { viewModel.chooseDecideLater() },
-                  onClearDecideLater = { viewModel.clearDecideLater() },
-                  onDismissSuggestion = { viewModel.dismissCurrentSuggestion() },
-                  onOpenProgress = { viewModel.selectTab(WorkupTab.PROGRESS) },
-                  onCloseApp = onCloseApp,
-                )
+              },
+              label = "mainStage",
+            ) { key ->
+              when (key) {
+                is MainStageKey.Tab -> when (key.tab) {
+                  WorkupTab.HOME -> HomeScreen(
+                    state = state,
+                    onStartOpenWalk = { viewModel.startTreadmillSession(fiveMinStarter = false, intensity = TreadmillIntensity.OPEN) },
+                    onStartFiveMinWalk = { viewModel.startTreadmillSession(fiveMinStarter = true, intensity = TreadmillIntensity.EASY) },
+                    onOpenLogWalk = { viewModel.pushSubScene(WorkupSubScene.LogWalk) },
+                    onOpenWeightStart = { viewModel.pushSubScene(WorkupSubScene.WeightStart) },
+                    onStartResistance = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
+                    onStartMobility = { viewModel.startMobilitySession() },
+                    onChooseRest = { viewModel.chooseRest() },
+                    onChooseDecideLater = { viewModel.chooseDecideLater() },
+                    onClearDecideLater = { viewModel.clearDecideLater() },
+                    onDismissSuggestion = { viewModel.dismissCurrentSuggestion() },
+                    onOpenProgress = { viewModel.selectTab(WorkupTab.PROGRESS) },
+                    onCloseApp = onCloseApp,
+                  )
 
-                WorkupTab.PROGRESS -> ProgressScreen(
-                  state = state,
-                  onOpenWorkouts = { viewModel.pushSubScene(WorkupSubScene.Workouts) },
-                  onOpenHistory = { viewModel.pushSubScene(WorkupSubScene.History) },
-                  onOpenRecords = { viewModel.pushSubScene(WorkupSubScene.Records) },
-                )
+                  WorkupTab.PROGRESS -> ProgressScreen(
+                    state = state,
+                    onOpenWorkouts = { viewModel.pushSubScene(WorkupSubScene.Workouts) },
+                    onOpenHistory = { viewModel.pushSubScene(WorkupSubScene.History) },
+                    onOpenRecords = { viewModel.pushSubScene(WorkupSubScene.Records) },
+                  )
 
-                WorkupTab.GOALS -> GoalsScreen(
-                  state = state,
-                  onOpenGoalEditor = { id -> viewModel.pushSubScene(WorkupSubScene.GoalEditor(id)) },
-                  onTogglePauseGoal = { viewModel.togglePauseGoal(it) },
-                  onDeleteGoal = { viewModel.deleteGoal(it) },
-                  onSetGoalsEnabled = { viewModel.setGoalsEnabled(it) },
-                )
+                  WorkupTab.GOALS -> GoalsScreen(
+                    state = state,
+                    onOpenGoalEditor = { id -> viewModel.pushSubScene(WorkupSubScene.GoalEditor(id)) },
+                    onTogglePauseGoal = { viewModel.togglePauseGoal(it) },
+                    onDeleteGoal = { viewModel.deleteGoal(it) },
+                    onSetGoalsEnabled = { viewModel.setGoalsEnabled(it) },
+                  )
 
-                WorkupTab.SETTINGS -> SettingsScreen(
-                  state = state,
-                  onSetThemeStyle = { viewModel.setThemeStyle(it) },
-                  onSetAnimationsEnabled = { viewModel.setAnimationsEnabled(it) },
-                  onSetDistanceUnit = { viewModel.setDistanceUnit(it) },
-                  onSetWeightUnit = { viewModel.setWeightUnit(it) },
-                  onOpenPreferences = { viewModel.pushSubScene(WorkupSubScene.Preferences) },
-                  onOpenNotifications = { viewModel.pushSubScene(WorkupSubScene.Notifications) },
-                  onOpenPrivacyData = { viewModel.pushSubScene(WorkupSubScene.PrivacyData) },
-                )
-              }
+                  WorkupTab.SETTINGS -> SettingsScreen(
+                    state = state,
+                    onSetThemeStyle = { viewModel.setThemeStyle(it) },
+                    onSetAnimationsEnabled = { viewModel.setAnimationsEnabled(it) },
+                    onSetDistanceUnit = { viewModel.setDistanceUnit(it) },
+                    onSetWeightUnit = { viewModel.setWeightUnit(it) },
+                    onOpenPreferences = { viewModel.pushSubScene(WorkupSubScene.Preferences) },
+                    onOpenNotifications = { viewModel.pushSubScene(WorkupSubScene.Notifications) },
+                    onOpenPrivacyData = { viewModel.pushSubScene(WorkupSubScene.PrivacyData) },
+                  )
+                }
 
-              is MainStageKey.Sub -> when (val sub = key.scene) {
-                WorkupSubScene.LogWalk -> LogWalkScene(
-                  defaultSpeedKmh = prefs.preferredTreadmillSpeedKmh,
-                  defaultIncline = prefs.preferredTreadmillInclinePercent,
-                  onSave = { dur, spd, inc, note -> viewModel.logQuickWalk(dur, spd, inc, notes = note) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                is MainStageKey.Sub -> when (val sub = key.scene) {
+                  WorkupSubScene.LogWalk -> LogWalkScene(
+                    defaultSpeedKmh = prefs.preferredTreadmillSpeedKmh,
+                    defaultIncline = prefs.preferredTreadmillInclinePercent,
+                    distanceUnit = prefs.distanceUnit,
+                    onSave = { dur, spd, inc, note -> viewModel.logQuickWalk(dur, spd, inc, notes = note) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.WeightStart -> WeightStartScene(
-                  state = state,
-                  onStartResistance = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
-                  onOpenNewRoutine = { viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(null)) },
-                  onOpenWorkoutsHub = { viewModel.pushSubScene(WorkupSubScene.Workouts) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.WeightStart -> WeightStartScene(
+                    state = state,
+                    onStartResistance = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
+                    onOpenNewRoutine = { viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(null)) },
+                    onOpenWorkoutsHub = { viewModel.pushSubScene(WorkupSubScene.Workouts) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.Workouts -> WorkoutsHubScene(
-                  state = state,
-                  onStartRoutine = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
-                  onOpenNewRoutine = { viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(null)) },
-                  onEditRoutine = { id -> viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(id)) },
-                  onOpenExerciseLibrary = { viewModel.pushSubScene(WorkupSubScene.ExerciseLibrary) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.Workouts -> WorkoutsHubScene(
+                    state = state,
+                    onStartRoutine = { split, routineId -> viewModel.startResistanceSession(split, routineId) },
+                    onOpenNewRoutine = { viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(null)) },
+                    onEditRoutine = { id -> viewModel.pushSubScene(WorkupSubScene.RoutineBuilder(id)) },
+                    onOpenExerciseLibrary = { viewModel.pushSubScene(WorkupSubScene.ExerciseLibrary) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                is WorkupSubScene.RoutineBuilder -> RoutineBuilderScene(
-                  existingRoutine = sub.routineId?.let { id -> state.snapshot.routines.find { it.id == id } },
-                  exercises = state.snapshot.exercises,
-                  onSaveRoutine = { viewModel.saveRoutine(it) },
-                  onDeleteRoutine = { viewModel.deleteRoutine(it) },
-                  onOpenCustomExercise = { viewModel.pushSubScene(WorkupSubScene.CustomExercise) },
-                  onOpenTutorial = onOpenTutorial,
-                  onBack = { viewModel.popSubScene() },
-                )
+                  is WorkupSubScene.RoutineBuilder -> RoutineBuilderScene(
+                    existingRoutine = sub.routineId?.let { id -> state.snapshot.routines.find { it.id == id } },
+                    exercises = state.snapshot.exercises,
+                    onSaveRoutine = { viewModel.saveRoutine(it) },
+                    onDeleteRoutine = { viewModel.deleteRoutine(it) },
+                    onOpenCustomExercise = { viewModel.pushSubScene(WorkupSubScene.CustomExercise) },
+                    onOpenTutorial = onOpenTutorial,
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.ExerciseLibrary -> ExerciseLibraryScene(
-                  exercises = state.snapshot.exercises,
-                  onToggleFavourite = { viewModel.toggleFavouriteExercise(it) },
-                  onDeleteCustom = { viewModel.deleteCustomExercise(it) },
-                  onOpenCustomExercise = { viewModel.pushSubScene(WorkupSubScene.CustomExercise) },
-                  onOpenTutorial = onOpenTutorial,
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.ExerciseLibrary -> ExerciseLibraryScene(
+                    exercises = state.snapshot.exercises,
+                    onToggleFavourite = { viewModel.toggleFavouriteExercise(it) },
+                    onDeleteCustom = { viewModel.deleteCustomExercise(it) },
+                    onOpenCustomExercise = { viewModel.pushSubScene(WorkupSubScene.CustomExercise) },
+                    onOpenTutorial = onOpenTutorial,
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.CustomExercise -> CustomExerciseScene(
-                  onCreate = { name, muscles, diff -> viewModel.addCustomExercise(name, muscles, diff) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.CustomExercise -> CustomExerciseScene(
+                    onCreate = { name, muscles, diff -> viewModel.addCustomExercise(name, muscles, diff) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.History -> HistoryScene(
-                  state = state,
-                  onDeleteSession = { viewModel.deleteSession(it) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.History -> HistoryScene(
+                    state = state,
+                    onDeleteSession = { viewModel.deleteSession(it) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.Records -> RecordsScene(
-                  state = state,
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.Records -> RecordsScene(
+                    state = state,
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                is WorkupSubScene.GoalEditor -> GoalEditorScene(
-                  initial = sub.goalId?.let { id -> state.snapshot.goals.find { it.id == id } },
-                  onSave = { viewModel.saveGoal(it) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  is WorkupSubScene.GoalEditor -> GoalEditorScene(
+                    initial = sub.goalId?.let { id -> state.snapshot.goals.find { it.id == id } },
+                    distanceUnit = prefs.distanceUnit,
+                    onSave = { viewModel.saveGoal(it) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.Preferences -> PreferencesScene(
-                  state = state,
-                  onSetGoalsEnabled = { viewModel.setGoalsEnabled(it) },
-                  onSetSuggestionsEnabled = { viewModel.setSuggestionsEnabled(it) },
-                  onSetTrendsEnabled = { viewModel.setTrendsEnabled(it) },
-                  onSetPeriodComparisonEnabled = { viewModel.setPeriodComparisonEnabled(it) },
-                  onSetRecoveryGuidanceEnabled = { viewModel.setRecoveryGuidanceEnabled(it) },
-                  onSetHideLiveMetricsByDefault = { viewModel.setHideLiveMetricsByDefault(it) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.Preferences -> PreferencesScene(
+                    state = state,
+                    onSetGoalsEnabled = { viewModel.setGoalsEnabled(it) },
+                    onSetSuggestionsEnabled = { viewModel.setSuggestionsEnabled(it) },
+                    onSetTrendsEnabled = { viewModel.setTrendsEnabled(it) },
+                    onSetPeriodComparisonEnabled = { viewModel.setPeriodComparisonEnabled(it) },
+                    onSetRecoveryGuidanceEnabled = { viewModel.setRecoveryGuidanceEnabled(it) },
+                    onSetHideLiveMetricsByDefault = { viewModel.setHideLiveMetricsByDefault(it) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.Notifications -> NotificationsScene(
-                  state = state,
-                  onRequestNotificationToggle = onRequestNotificationToggle,
-                  onUpdateNotifications = { viewModel.updateNotificationSettings(it) },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.Notifications -> NotificationsScene(
+                    state = state,
+                    onRequestNotificationToggle = onRequestNotificationToggle,
+                    onUpdateNotifications = { viewModel.updateNotificationSettings(it) },
+                    onBack = { viewModel.popSubScene() },
+                  )
 
-                WorkupSubScene.PrivacyData -> PrivacyDataScene(
-                  onExportJson = onExportJson,
-                  onExportCsv = onExportCsv,
-                  onDeleteAllData = { viewModel.deleteAllData() },
-                  onBack = { viewModel.popSubScene() },
-                )
+                  WorkupSubScene.PrivacyData -> PrivacyDataScene(
+                    onExportJson = onExportJson,
+                    onImportJson = onImportJson,
+                    onExportCsv = onExportCsv,
+                    onDeleteAllData = { viewModel.deleteAllData() },
+                    onBack = { viewModel.popSubScene() },
+                  )
+                }
               }
             }
           }
         }
       }
 
-      // 2000s Skewed Bottom Navigation Dock (shown on top-level tabs; hidden in active sessions & sub-scenes)
+      // 2000s Skewed Bottom Navigation Dock
       if (state.activeSession == null && state.subSceneStack.isEmpty()) {
         KineticBottomDock(
           tabs = visibleTabs,
@@ -580,6 +653,7 @@ private fun WorkupAppShell(
 @Composable
 private fun KineticTopBar(
   themeLabel: String,
+  themeFullLabel: String,
   animationsEnabled: Boolean,
   onCycleTheme: () -> Unit,
   onToggleAnimations: () -> Unit,
@@ -599,46 +673,54 @@ private fun KineticTopBar(
           strokeWidth = 2.dp.toPx(),
         )
       }
-      .padding(horizontal = 14.dp, vertical = 8.dp),
+      .padding(horizontal = 14.dp, vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Text(
       text = "WORKUP",
       fontFamily = WorkupFonts.DelaGothic,
-      fontSize = 18.sp,
+      fontSize = 19.sp,
       color = palette.topbarFg,
     )
 
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Box(
         modifier = Modifier
+          .defaultMinSize(minWidth = 60.dp, minHeight = 44.dp)
           .clip(slant)
           .background(palette.accentBtnBg)
           .border(1.5.dp, palette.border, slant)
-          .clickable(onClick = onCycleTheme)
-          .padding(horizontal = 11.dp, vertical = 7.dp),
+          .clickable(role = Role.Button, onClick = onCycleTheme)
+          .semantics { contentDescription = "Switch theme. Current theme: $themeFullLabel" }
+          .padding(horizontal = 13.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
       ) {
         Text(
           text = themeLabel,
           fontFamily = WorkupFonts.Anton,
-          fontSize = 11.5.sp,
+          fontSize = 13.sp,
           letterSpacing = 0.8.sp,
           color = palette.accentBtnFg,
         )
       }
       Box(
         modifier = Modifier
+          .defaultMinSize(minWidth = 72.dp, minHeight = 44.dp)
           .clip(slant)
           .background(if (animationsEnabled) palette.plateInk else palette.plateWhite)
           .border(1.5.dp, if (animationsEnabled) palette.inkHighlight else palette.border, slant)
-          .clickable(onClick = onToggleAnimations)
-          .padding(horizontal = 11.dp, vertical = 7.dp),
+          .clickable(role = Role.Button, onClick = onToggleAnimations)
+          .semantics {
+            contentDescription = if (animationsEnabled) "Animations on. Tap for static mode." else "Static mode. Tap to enable animations."
+          }
+          .padding(horizontal = 13.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
       ) {
         Text(
           text = if (animationsEnabled) "KINETIC" else "STATIC",
           fontFamily = WorkupFonts.Anton,
-          fontSize = 11.5.sp,
+          fontSize = 13.sp,
           letterSpacing = 0.8.sp,
           color = if (animationsEnabled) palette.inkHighlight else palette.ink,
         )

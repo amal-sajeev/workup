@@ -20,24 +20,25 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.workup.app.domain.DistanceUnit
 import com.workup.app.domain.ExerciseDefinition
 import com.workup.app.domain.ExerciseDifficulty
 import com.workup.app.domain.MuscleGroup
+import com.workup.app.domain.ProgressCalculator
 import com.workup.app.domain.ResistanceSplit
 import com.workup.app.domain.WorkoutRoutine
 import com.workup.app.ui.WorkupUiState
@@ -47,6 +48,7 @@ import com.workup.app.ui.kinetic.KineticButtonStyle
 import com.workup.app.ui.kinetic.KineticChip
 import com.workup.app.ui.kinetic.KineticFlatDivider
 import com.workup.app.ui.kinetic.KineticNavRow
+import com.workup.app.ui.kinetic.KineticTextField
 import com.workup.app.ui.kinetic.PhysicalSlab
 import com.workup.app.ui.kinetic.PowerStartButton
 import com.workup.app.ui.kinetic.SlabDirection
@@ -56,23 +58,32 @@ import com.workup.app.ui.kinetic.SubSceneStickyFooter
 import com.workup.app.ui.kinetic.YoutubeTutorialButton
 import com.workup.app.ui.theme.LocalKineticPalette
 import com.workup.app.ui.theme.WorkupFonts
+import com.workup.app.ui.theme.WorkupType
 import java.util.Locale
 import java.util.UUID
 
 /**
- * Dedicated manual walk logging scene (keeps Home clean and scroll-free).
+ * Dedicated manual walk logging scene with rotation-safe inputs and KM/MI unit awareness.
  */
 @Composable
 fun LogWalkScene(
   defaultSpeedKmh: Double,
   defaultIncline: Double,
+  distanceUnit: DistanceUnit,
   onSave: (durationSec: Long, speedKmh: Double, incline: Double, notes: String) -> Unit,
   onBack: () -> Unit,
 ) {
-  var minutesText by remember { mutableStateOf("5") }
-  var speedText by remember { mutableStateOf(String.format(Locale.US, "%.1f", defaultSpeedKmh)) }
-  var inclineText by remember { mutableStateOf(String.format(Locale.US, "%.1f", defaultIncline)) }
-  var noteText by remember { mutableStateOf("") }
+  val initialSpeedDisplay = ProgressCalculator.kmToUnit(defaultSpeedKmh, distanceUnit)
+  val speedUnit = ProgressCalculator.speedUnitLabel(distanceUnit)
+
+  var minutesText by rememberSaveable { mutableStateOf("5") }
+  var speedText by rememberSaveable(distanceUnit) {
+    mutableStateOf(String.format(Locale.US, "%.1f", initialSpeedDisplay))
+  }
+  var inclineText by rememberSaveable {
+    mutableStateOf(String.format(Locale.US, "%.1f", defaultIncline))
+  }
+  var noteText by rememberSaveable { mutableStateOf("") }
 
   Column(
     modifier = Modifier
@@ -94,37 +105,34 @@ fun LogWalkScene(
         variant = SlabVariant.WHITE,
       ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(
+          KineticTextField(
             value = minutesText,
             onValueChange = { minutesText = it },
-            label = { Text("Minutes") },
-            singleLine = true,
+            label = "Minutes",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
           )
-          OutlinedTextField(
+          KineticTextField(
             value = speedText,
             onValueChange = { speedText = it },
-            label = { Text("km/h") },
-            singleLine = true,
+            label = speedUnit,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
           )
-          OutlinedTextField(
+          KineticTextField(
             value = inclineText,
             onValueChange = { inclineText = it },
-            label = { Text("Incline %") },
-            singleLine = true,
+            label = "Incline %",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
           )
         }
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        Spacer(Modifier.height(12.dp))
+        KineticTextField(
           value = noteText,
           onValueChange = { noteText = it },
-          label = { Text("Note (optional)") },
-          singleLine = true,
+          label = "Note (optional)",
+          placeholder = "How did it feel?",
           modifier = Modifier.fillMaxWidth(),
         )
       }
@@ -136,9 +144,14 @@ fun LogWalkScene(
         style = KineticButtonStyle.PRIMARY,
         onClick = {
           val mins = minutesText.toDoubleOrNull()?.coerceAtLeast(0.1) ?: 2.0
-          val spd = speedText.toDoubleOrNull()?.coerceIn(0.5, 20.0) ?: defaultSpeedKmh
+          val rawSpeed = speedText.toDoubleOrNull()
+          val speedKmh = if (rawSpeed != null) {
+            ProgressCalculator.unitToKm(rawSpeed, distanceUnit).coerceIn(0.5, 20.0)
+          } else {
+            defaultSpeedKmh
+          }
           val inc = inclineText.toDoubleOrNull()?.coerceIn(0.0, 20.0) ?: defaultIncline
-          onSave((mins * 60.0).toLong().coerceAtLeast(1L), spd, inc, noteText)
+          onSave((mins * 60.0).toLong().coerceAtLeast(1L), speedKmh, inc, noteText)
           onBack()
         },
         modifier = Modifier
@@ -151,7 +164,6 @@ fun LogWalkScene(
 
 /**
  * Dedicated Weight Training launcher scene from Home -> Weight training.
- * One-tap Open Session, quick splits, saved routines, or jump straight to Custom Workout Builder.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -223,8 +235,7 @@ fun WeightStartScene(
       ) {
         Text(
           text = "Workouts",
-          fontFamily = WorkupFonts.DelaGothic,
-          fontSize = 16.sp,
+          style = WorkupType.CardTitle,
           color = palette.ink,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -246,9 +257,7 @@ fun WeightStartScene(
         KineticFlatDivider()
         Text(
           text = "No saved workouts yet.",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 14.sp,
+          style = WorkupType.Body,
           color = palette.ink2,
           modifier = Modifier.padding(14.dp),
         )
@@ -273,8 +282,6 @@ fun WeightStartScene(
 
 /**
  * Dedicated Weight Workouts hub scene (from LOG -> Weight workouts).
- * Zero exercise-chip clutter: lists saved routines cleanly and delegates creation/editing
- * and the exercise library to focused nested scenes.
  */
 @Composable
 fun WorkoutsHubScene(
@@ -296,7 +303,6 @@ fun WorkoutsHubScene(
   ) {
     SubSceneHeader(title = "Weight workouts", onBack = onBack)
 
-    // Action bar: Create custom workout OR browse Exercise Library
     PhysicalSlab(
       direction = SlabDirection.LEFT,
       staggerIndex = 0,
@@ -325,7 +331,6 @@ fun WorkoutsHubScene(
       }
     }
 
-    // Saved Routines (clean 2-button rows: EDIT + GO, zero crowded icon triplets)
     PhysicalSlab(
       direction = SlabDirection.RIGHT,
       staggerIndex = 1,
@@ -335,9 +340,7 @@ fun WorkoutsHubScene(
       if (state.snapshot.routines.isEmpty()) {
         Text(
           text = "No saved workouts yet.",
-          fontFamily = WorkupFonts.InterTight,
-          fontWeight = FontWeight.SemiBold,
-          fontSize = 14.sp,
+          style = WorkupType.Body,
           color = palette.ink2,
           modifier = Modifier.padding(14.dp),
         )
@@ -361,18 +364,14 @@ fun WorkoutsHubScene(
             ) {
               Text(
                 text = if (routine.isFavourite) "★ ${routine.name}" else routine.name,
-                fontFamily = WorkupFonts.InterTight,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 15.sp,
+                style = WorkupType.RowTitle,
                 color = palette.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
               Text(
                 text = "${routine.split.label} • ${routine.exerciseIds.size} moves",
-                fontFamily = WorkupFonts.JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
+                style = WorkupType.Detail,
                 color = palette.ink2,
               )
             }
@@ -411,9 +410,15 @@ private fun ExerciseDefinition.matchesFilter(filter: MuscleFilter): Boolean = wh
   MuscleFilter.CORE -> MuscleGroup.CORE in muscleGroups
 }
 
+private fun ExerciseDefinition.matchesSearch(query: String): Boolean {
+  val q = query.trim().lowercase(Locale.US)
+  if (q.isEmpty()) return true
+  if (name.lowercase(Locale.US).contains(q)) return true
+  return muscleGroups.any { it.label.lowercase(Locale.US).contains(q) || it.shortCode.lowercase(Locale.US).contains(q) }
+}
+
 /**
- * Dedicated Custom Weight Workout Builder / Editor scene.
- * Replaces the old inline chip-flood with muscle filters, scannable toggle rows, and a sticky save bar.
+ * Dedicated Custom Weight Workout Builder / Editor scene with search, muscle filters, and rotation-safe inputs.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -427,17 +432,23 @@ fun RoutineBuilderScene(
   onBack: () -> Unit,
 ) {
   val palette = LocalKineticPalette.current
-  var name by remember(existingRoutine?.id) { mutableStateOf(existingRoutine?.name ?: "") }
-  var split by remember(existingRoutine?.id) { mutableStateOf(existingRoutine?.split ?: ResistanceSplit.FULL_BODY) }
-  var isFav by remember(existingRoutine?.id) { mutableStateOf(existingRoutine?.isFavourite ?: false) }
-  var chosenIds by remember(existingRoutine?.id) {
-    mutableStateOf(existingRoutine?.exerciseIds?.toSet() ?: emptySet())
+  var name by rememberSaveable(existingRoutine?.id) { mutableStateOf(existingRoutine?.name ?: "") }
+  var splitName by rememberSaveable(existingRoutine?.id) {
+    mutableStateOf((existingRoutine?.split ?: ResistanceSplit.FULL_BODY).name)
+  }
+  var isFav by rememberSaveable(existingRoutine?.id) { mutableStateOf(existingRoutine?.isFavourite ?: false) }
+  var chosenList by rememberSaveable(existingRoutine?.id) {
+    mutableStateOf(existingRoutine?.exerciseIds ?: emptyList())
   }
   var filter by remember { mutableStateOf(MuscleFilter.ALL) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
 
-  val visibleExercises = remember(exercises, filter) {
+  val split = ResistanceSplit.valueOf(splitName)
+  val chosenIds = chosenList.toSet()
+
+  val visibleExercises = remember(exercises, filter, searchQuery) {
     exercises
-      .filter { it.matchesFilter(filter) }
+      .filter { it.matchesFilter(filter) && it.matchesSearch(searchQuery) }
       .sortedByDescending { it.isFavourite }
   }
 
@@ -450,7 +461,7 @@ fun RoutineBuilderScene(
       modifier = Modifier
         .fillMaxWidth()
         .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       SubSceneHeader(
         title = if (existingRoutine == null) "New workout" else "Edit workout",
@@ -461,6 +472,7 @@ fun RoutineBuilderScene(
               KineticButton(
                 text = if (isFav) "★" else "☆",
                 style = if (isFav) KineticButtonStyle.MINT else KineticButtonStyle.SUBTLE,
+                contentDescription = if (isFav) "Remove workout from favourites" else "Mark workout as favourite",
                 onClick = { isFav = !isFav },
               )
             }
@@ -473,18 +485,17 @@ fun RoutineBuilderScene(
         },
       )
 
-      // Compact Name + Split card (stays pinned above the exercise picker list)
       PhysicalSlab(
         direction = SlabDirection.LEFT,
         staggerIndex = 0,
         variant = SlabVariant.WHITE,
         contentPadding = 10.dp,
       ) {
-        OutlinedTextField(
+        KineticTextField(
           value = name,
           onValueChange = { name = it },
-          label = { Text("Workout name") },
-          singleLine = true,
+          label = "Workout name",
+          placeholder = "e.g. Easy Upper Mix",
           modifier = Modifier
             .fillMaxWidth()
             .testTag("routine_name_input"),
@@ -495,12 +506,20 @@ fun RoutineBuilderScene(
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           listOf(ResistanceSplit.UPPER_BODY, ResistanceSplit.LOWER_BODY, ResistanceSplit.FULL_BODY).forEach { sp ->
-            KineticChip(label = sp.label, selected = split == sp, onClick = { split = sp })
+            KineticChip(label = sp.label, selected = split == sp, onClick = { splitName = sp.name })
           }
         }
       }
 
-      // Muscle filter bar
+      KineticTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        label = "Search exercises",
+        placeholder = "Filter by name or muscle...",
+        trailingClear = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -511,7 +530,6 @@ fun RoutineBuilderScene(
       }
     }
 
-    // Scannable selectable exercise list (bordered LazyColumn — smooth, compact, zero ragged chip wall!)
     LazyColumn(
       modifier = Modifier
         .weight(1f)
@@ -519,7 +537,6 @@ fun RoutineBuilderScene(
         .padding(horizontal = 14.dp, vertical = 4.dp)
         .border(2.dp, palette.border)
         .background(palette.plateWhite),
-      verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
       itemsIndexed(visibleExercises, key = { _, ex -> ex.id }) { idx, ex ->
         val selected = ex.id in chosenIds
@@ -529,34 +546,32 @@ fun RoutineBuilderScene(
             .fillMaxWidth()
             .background(if (selected) palette.plateMint else palette.plateWhite)
             .clickable {
-              chosenIds = if (selected) chosenIds - ex.id else chosenIds + ex.id
+              chosenList = if (selected) chosenList.filterNot { it == ex.id } else chosenList + ex.id
             }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           Box(
             modifier = Modifier
               .background(if (selected) palette.chipSelectedBg else palette.subtleBtnBg)
-              .padding(horizontal = 8.dp, vertical = 4.dp),
+              .padding(horizontal = 9.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = if (selected) "✓" else "+",
               fontFamily = WorkupFonts.Anton,
-              fontSize = 13.sp,
+              fontSize = 14.sp,
               color = if (selected) palette.chipSelectedFg else palette.subtleBtnFg,
             )
           }
           Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             Text(
               text = if (ex.isFavourite) "★ ${ex.name}" else ex.name,
-              fontFamily = WorkupFonts.InterTight,
-              fontWeight = FontWeight.ExtraBold,
-              fontSize = 14.5.sp,
+              style = WorkupType.RowTitle,
               color = palette.ink,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
@@ -568,9 +583,7 @@ fun RoutineBuilderScene(
               DifficultyBadge(difficulty = ex.difficulty)
               Text(
                 text = ex.muscleGroups.joinToString(" • ") { it.shortCode },
-                fontFamily = WorkupFonts.JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.5.sp,
+                style = WorkupType.DataLabel,
                 color = palette.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -586,7 +599,6 @@ fun RoutineBuilderScene(
       }
     }
 
-    // Sticky Footer with Save (+ Delete when editing)
     SubSceneStickyFooter {
       if (existingRoutine != null) {
         KineticButton(
@@ -600,19 +612,19 @@ fun RoutineBuilderScene(
       }
       KineticButton(
         text = if (existingRoutine == null) {
-          "SAVE WORKOUT (${chosenIds.size})"
+          "SAVE WORKOUT (${chosenList.size})"
         } else {
-          "UPDATE (${chosenIds.size})"
+          "UPDATE (${chosenList.size})"
         },
         style = KineticButtonStyle.PRIMARY,
-        enabled = name.isNotBlank() && chosenIds.isNotEmpty(),
+        enabled = name.isNotBlank() && chosenList.isNotEmpty(),
         onClick = {
           onSaveRoutine(
             WorkoutRoutine(
               id = existingRoutine?.id ?: "routine_${UUID.randomUUID()}",
               name = name.trim(),
               split = split,
-              exerciseIds = chosenIds.toList(),
+              exerciseIds = chosenList,
               isFavourite = isFav,
             ),
           )
@@ -627,8 +639,8 @@ fun RoutineBuilderScene(
 }
 
 /**
- * Dedicated Exercise Library scene with muscle & difficulty filters, favourite toggles,
- * and 1-tap short YouTube form tutorial links.
+ * Dedicated Exercise Library scene with instant search, muscle & difficulty filters,
+ * favourite toggles, and 1-tap short YouTube form tutorials.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -643,10 +655,11 @@ fun ExerciseLibraryScene(
   val palette = LocalKineticPalette.current
   var filter by remember { mutableStateOf(MuscleFilter.ALL) }
   var difficultyFilter by remember { mutableStateOf<ExerciseDifficulty?>(null) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
 
-  val filtered = remember(exercises, filter, difficultyFilter) {
+  val filtered = remember(exercises, filter, difficultyFilter, searchQuery) {
     exercises
-      .filter { it.matchesFilter(filter) }
+      .filter { it.matchesFilter(filter) && it.matchesSearch(searchQuery) }
       .filter { difficultyFilter == null || it.difficulty == difficultyFilter }
       .sortedWith(compareByDescending<ExerciseDefinition> { it.isFavourite }.thenBy { it.difficulty.level })
   }
@@ -655,7 +668,7 @@ fun ExerciseLibraryScene(
     modifier = Modifier
       .fillMaxSize()
       .padding(horizontal = 14.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
     SubSceneHeader(
       title = "Exercises (${filtered.size})",
@@ -667,6 +680,17 @@ fun ExerciseLibraryScene(
           onClick = onOpenCustomExercise,
         )
       },
+    )
+
+    KineticTextField(
+      value = searchQuery,
+      onValueChange = { searchQuery = it },
+      label = "Search exercises",
+      placeholder = "Type a movement or muscle...",
+      trailingClear = true,
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("exercise_library_search"),
     )
 
     FlowRow(
@@ -714,13 +738,11 @@ fun ExerciseLibraryScene(
         ) {
           Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             Text(
               text = ex.name,
-              fontFamily = WorkupFonts.InterTight,
-              fontWeight = FontWeight.ExtraBold,
-              fontSize = 14.5.sp,
+              style = WorkupType.RowTitle,
               color = palette.ink,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
@@ -732,9 +754,7 @@ fun ExerciseLibraryScene(
               DifficultyBadge(difficulty = ex.difficulty)
               Text(
                 text = ex.muscleGroups.joinToString(" • ") { it.shortCode },
-                fontFamily = WorkupFonts.JetBrainsMono,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.5.sp,
+                style = WorkupType.DataLabel,
                 color = palette.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -749,12 +769,14 @@ fun ExerciseLibraryScene(
           KineticButton(
             text = if (ex.isFavourite) "★" else "☆",
             style = if (ex.isFavourite) KineticButtonStyle.MINT else KineticButtonStyle.DEFAULT,
+            contentDescription = if (ex.isFavourite) "Unfavourite ${ex.name}" else "Favourite ${ex.name}",
             onClick = { onToggleFavourite(ex.id) },
           )
           if (ex.isCustom) {
             KineticButton(
               text = "×",
               style = KineticButtonStyle.SUBTLE,
+              contentDescription = "Delete custom exercise ${ex.name}",
               onClick = { onDeleteCustom(ex.id) },
             )
           }
@@ -765,7 +787,7 @@ fun ExerciseLibraryScene(
 }
 
 /**
- * Dedicated Custom Exercise creator scene (reused from Workouts, Routine Builder, and Live Lift).
+ * Dedicated Custom Exercise creator scene (rotation-safe, sharp 2000s inputs).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -773,9 +795,12 @@ fun CustomExerciseScene(
   onCreate: (name: String, muscles: List<MuscleGroup>, difficulty: ExerciseDifficulty) -> Unit,
   onBack: () -> Unit,
 ) {
-  var name by remember { mutableStateOf("") }
-  var muscles by remember { mutableStateOf(setOf(MuscleGroup.BACK)) }
-  var difficulty by remember { mutableStateOf(ExerciseDifficulty.BEGINNER) }
+  var name by rememberSaveable { mutableStateOf("") }
+  var muscleNames by rememberSaveable { mutableStateOf(listOf(MuscleGroup.BACK.name)) }
+  var difficultyName by rememberSaveable { mutableStateOf(ExerciseDifficulty.BEGINNER.name) }
+
+  val muscles = muscleNames.map { MuscleGroup.valueOf(it) }.toSet()
+  val difficulty = ExerciseDifficulty.valueOf(difficultyName)
 
   Column(
     modifier = Modifier
@@ -796,14 +821,14 @@ fun CustomExerciseScene(
         staggerIndex = 0,
         variant = SlabVariant.WHITE,
       ) {
-        OutlinedTextField(
+        KineticTextField(
           value = name,
           onValueChange = { name = it },
-          label = { Text("Exercise name") },
-          singleLine = true,
+          label = "Exercise name",
+          placeholder = "e.g. Kettlebell Swing",
           modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         KineticFlatDivider()
         Spacer(Modifier.height(10.dp))
         FlowRow(
@@ -814,11 +839,11 @@ fun CustomExerciseScene(
             KineticChip(
               label = diff.label,
               selected = difficulty == diff,
-              onClick = { difficulty = diff },
+              onClick = { difficultyName = diff.name },
             )
           }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         KineticFlatDivider()
         Spacer(Modifier.height(10.dp))
         FlowRow(
@@ -830,7 +855,8 @@ fun CustomExerciseScene(
               label = mg.label,
               selected = mg in muscles,
               onClick = {
-                muscles = if (mg in muscles) muscles - mg else muscles + mg
+                val next = if (mg in muscles) muscles - mg else muscles + mg
+                muscleNames = next.map { it.name }
               },
             )
           }

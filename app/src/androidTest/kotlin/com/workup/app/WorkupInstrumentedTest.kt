@@ -28,7 +28,12 @@ class WorkupInstrumentedTest {
   private val clearDbRule = object : ExternalResource() {
     override fun before() {
       val context = ApplicationProvider.getApplicationContext<Context>()
-      context.deleteDatabase("workup_local.db")
+      val app = context.applicationContext as? WorkupApplication
+      if (app != null) {
+        app.repository.deleteAllUserData()
+      } else {
+        context.deleteDatabase("workup_local.db")
+      }
     }
   }
 
